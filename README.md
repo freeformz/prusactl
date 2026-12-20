@@ -160,29 +160,40 @@ flowchart LR
     agent["AI agent<br/>(Claude Code, …)"] -- "MCP over stdio" --> px["prusactl"]
     you["You, in a terminal"] --> px
     px -- "local network<br/>PrusaLink API" --> printer["Your printer"]
+    px -. "self-hosted" .-> pcl["Prusa Connect Local"]
+    pcl <-.-> printer
     px -. "internet, optional" .-> connect["Prusa Connect"]
     connect <-.-> printer
     px --- keychain[("OS keychain")]
 ```
 
-prusactl reaches the printer two ways, and each tool picks one:
+prusactl can reach a printer three ways. A printer registers with either
+[Prusa Connect Local](#prusa-connect-local) or Prusa Connect, not both.
 
-| | Direct (PrusaLink) | Prusa Connect |
-|---|---|---|
-| Set up with | `prusactl setup` and the password on the printer's screen | `prusactl login` with your Prusa Account |
-| Reaches the printer | On your network | From anywhere |
-| Status, files, upload, print, pause/resume/stop | ✅ | ✅ |
-| Heat, move, filament, leveling | ✅ via `run_gcode` (printer idle) | ✅ via firmware commands |
-| Any G-code | ✅ | ❌ |
-| Camera | ✅ via RTSP and ffmpeg, once its address is saved | ✅ |
-| On-screen dialogs, queue, history, events | ❌ | ✅ |
+| | Direct (PrusaLink) | Prusa Connect Local | Prusa Connect |
+|---|---|---|---|
+| Set up with | `prusactl setup` and the printer password | `prusactl local pair ADDRESS` | `prusactl login` with your Prusa Account |
+| Reachable from | Your network | Anywhere you can reach your server | Anywhere with internet access |
+| Printer status | ✅ | ✅ | ✅ |
+| Camera snapshots | ✅ via RTSP and ffmpeg | ✅ | ✅ |
+| List and delete printer files | ✅ | ✅ | ✅ |
+| Upload a file | ✅ | ❌ | ✅ |
+| Download a printer file | ✅ | ❌ | ❌ |
+| Print a file already on the printer | ✅ | ✅ | ✅ |
+| Pause, resume or stop a print | ✅ | ✅ | ✅ |
+| Heat, move, filament, leveling | ✅ via `run_gcode` (printer idle) | ✅ via supported firmware commands | ✅ via firmware commands |
+| Any G-code | ✅ | ❌ | ❌ |
+| Answer on-screen dialogs | ❌ | ✅ via `send_command` with `DIALOG_ACTION` | ✅ via `respond_to_dialog` |
+| Print history | ❌ | ✅ | ✅ |
+| Queue, telemetry history and events | ❌ | ❌ | ✅ |
 
-The direct route is used whenever the printer answers. Otherwise, or for
-Connect-only features, the tool goes through Connect. A printer that uses a
-self-hosted Prusa Connect Local server instead of the cloud is reached through
-that server (see [Prusa Connect Local](#prusa-connect-local)). Results from tools that
-can take either route say which one they used (`via`); the rest always use the
-route their feature needs.
+For tools that pick a route automatically, the order is direct, then the
+paired Local server, then Prusa Connect, skipping routes the tool doesn't
+support. Use `--via local` in the CLI or `via: "local"` in MCP to select
+Local explicitly where supported.
+
+A read-only Local pairing lets you check status and print history. Listing
+printer files and sending commands require the `operate` scope.
 
 ### The camera
 
