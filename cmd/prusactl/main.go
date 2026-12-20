@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/trevin-lee/prusactl/internal/compat"
 	"github.com/trevin-lee/prusactl/internal/connect"
 	"github.com/trevin-lee/prusactl/internal/link"
+	"github.com/trevin-lee/prusactl/internal/local"
 	"github.com/trevin-lee/prusactl/internal/redact"
 	"github.com/trevin-lee/prusactl/internal/secret"
 	"github.com/trevin-lee/prusactl/internal/server"
@@ -602,9 +604,25 @@ func apiCommand(ctx context.Context, cc *connect.Client, lc *link.Client, lcErr 
 	if len(args) == 0 {
 		return errors.New("api: missing PATH, e.g. /api/v1/status (printer) or /app/printers (Connect)")
 	}
-	u, err := url.Parse(args[0])
+	rawPath := strings.TrimSpace(args[0])
+	u, err := url.Parse(rawPath)
 	if err != nil {
 		return err
+	}
+	// Only relative API paths: credentials must never be sent elsewhere.
+	apiPath := strings.HasPrefix(u.Path, "/api/")
+	if u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" ||
+		strings.HasPrefix(rawPath, "//") || strings.Contains(u.Path, "\\") ||
+		slices.Contains(strings.Split(u.Path, "/"), "..") ||
+		(!apiPath && !strings.HasPrefix(u.Path, "/app/")) {
+		return errors.New("api: PATH must start with /api/ (printer) or /app/ (Prusa Connect)")
+	}
+	via := strings.ToLower(strings.TrimSpace(opts.str("via")))
+	if opts.given("via") && via != "local" {
+		return fmt.Errorf("api: --via is local or left out (the path picks the printer or Prusa Connect), got %q", opts.str("via"))
+	}
+	if via == "local" && !apiPath {
+		return fmt.Errorf("api: with --via local the path must start with /api/, got %q", args[0])
 	}
 	var body []byte
 	if len(args) > 1 {
@@ -616,7 +634,18 @@ func apiCommand(ctx context.Context, cc *connect.Client, lc *link.Client, lcErr 
 
 	var resp *http.Response
 	switch {
-	case strings.HasPrefix(u.Path, "/api/"):
+	case via == "local":
+		lcl, lerr := local.Open()
+		if lerr != nil {
+			return lerr
+		}
+		lcl.UserAgent = "prusactl/" + buildVersion()
+		req := local.Request{Method: method, Path: u.Path, Query: u.Query()}
+		if body != nil {
+			req.JSON = json.RawMessage(body)
+		}
+		resp, err = lcl.Do(ctx, req)
+	case apiPath:
 		if lc == nil {
 			return lcErr
 		}
@@ -626,14 +655,12 @@ func apiCommand(ctx context.Context, cc *connect.Client, lc *link.Client, lcErr 
 			req.ContentLength, req.ContentType = int64(len(body)), "application/json"
 		}
 		resp, err = lc.Do(ctx, req)
-	case strings.HasPrefix(u.Path, "/app/"):
+	default:
 		req := connect.Request{Method: method, Path: u.Path, Query: u.Query()}
 		if body != nil {
 			req.JSON = json.RawMessage(body)
 		}
 		resp, err = cc.Do(ctx, req)
-	default:
-		return errors.New("api: PATH must start with /api/ (printer) or /app/ (Prusa Connect)")
 	}
 	if err != nil {
 		return err
