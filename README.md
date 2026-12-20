@@ -336,7 +336,7 @@ prusactl camera [FILE]             save a snapshot from the printer's camera (RT
 prusactl cmd ls|send|status        run a firmware command through Prusa Connect
 prusactl firmware [update]         the printer's firmware; update installs the latest via Connect
 
-prusactl api [METHOD] PATH [JSON]  /api/... to the printer, /app/... to Prusa Connect
+prusactl api [--via local] [METHOD] PATH [JSON]  /api/... to the printer (or Local), /app/... to Prusa Connect
 prusactl completion bash|zsh|fish  print a shell completion script
 prusactl help [COMMAND]            the command list, or one command's details
 prusactl version                   print the version (--version does the same)

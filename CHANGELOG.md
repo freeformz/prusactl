@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `prusactl api --via local` sends `/api/...` paths to the paired Prusa Connect
+  Local server.
 - **Prusa Connect Local.** A printer that registered with Prusa's self-hosted
   server instead of the cloud is reached through it: `prusactl local pair
   ADDRESS` asks the server for a token, prints a link and a code, and waits

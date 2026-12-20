@@ -94,3 +94,14 @@ func TestSuggestion(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIHelpDocumentsViaLocal(t *testing.T) {
+	var b bytes.Buffer
+	lookup("api").printHelp(&b)
+	help := b.String()
+	for _, want := range []string{"--via local", "--via ROUTE", "/api/v1/devices", "/api/", "/app/", "--raw"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("api help missing %q:\n%s", want, help)
+		}
+	}
+}

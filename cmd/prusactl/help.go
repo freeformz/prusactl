@@ -155,13 +155,18 @@ file or folder on this computer; the default is the current folder.`,
 	},
 	{
 		Name:    "api",
-		Args:    "[--raw] [METHOD] PATH [JSON]",
-		Summary: "Call the printer's or Prusa Connect's API directly",
-		Help: `Paths starting with /api/ go to the printer (PrusaLink), /app/ to Prusa
-Connect. METHOD defaults to GET; JSON is the request body. API keys, tokens,
-and passwords in the response are shown as [redacted] unless you pass --raw.`,
-		Flags: []flagSpec{{Name: "raw", Usage: "show API keys and tokens in the response"}},
-		Pos:   []posArg{{Label: "method or path", Kind: "GET POST PUT PATCH DELETE"}},
+		Args:    "[--via local] [--raw] [METHOD] PATH [JSON]",
+		Summary: "Call the printer's, Prusa Connect Local's, or Prusa Connect's API directly",
+		Help: `Paths starting with /api/ go to the printer (PrusaLink), or with --via local
+to the paired Prusa Connect Local server (e.g. /api/v1/devices). Paths starting
+with /app/ go to Prusa Connect. METHOD defaults to GET; JSON is the request body.
+API keys, tokens, and passwords in the response are shown as [redacted] unless
+you pass --raw.`,
+		Flags: []flagSpec{
+			{Name: "via", Value: "ROUTE", Usage: "local sends an /api/... path to the paired Prusa Connect Local server"},
+			{Name: "raw", Usage: "show API keys and tokens in the response"},
+		},
+		Pos: []posArg{{Label: "method or path", Kind: "GET POST PUT PATCH DELETE"}},
 	},
 	{
 		Name:    "printers",
