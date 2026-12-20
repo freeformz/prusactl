@@ -32,6 +32,14 @@ const service = "prusactl"
 // ErrNotFound means nothing is stored under the account.
 var ErrNotFound = errors.New("secret not found")
 
+// ErrKeyring matches errors returned by the OS credential store itself (not the
+// file store) via errors.Is.
+var ErrKeyring = errors.New("OS credential store error")
+
+// ErrFileCleanup matches errors where a secret was saved in the OS credential
+// store, but removing an older copy from secrets.json failed.
+var ErrFileCleanup = errors.New("saved in OS credential store, but removing stale file copy failed")
+
 var (
 	// filePath is replaced in tests.
 	filePath = func() (string, error) {
@@ -102,12 +110,12 @@ func Set(account, secret string) error {
 		if err == nil {
 			// Don't leave an older copy behind in the file.
 			if ferr := fileDelete(account); ferr != nil && !errors.Is(ferr, ErrNotFound) {
-				return ferr
+				return fmt.Errorf("%w: %w", ErrFileCleanup, ferr)
 			}
 			return nil
 		}
 		if !unavailable(err) {
-			return err
+			return fmt.Errorf("%w: %w", ErrKeyring, err)
 		}
 		warnFallback(err)
 	}

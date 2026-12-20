@@ -128,3 +128,68 @@ func TestRefusedKeychainIsAnErrorNotAFallback(t *testing.T) {
 	goos = runtime.GOOS
 	keyring.MockInit()
 }
+
+func TestSetErrorClassification(t *testing.T) {
+	orig := errors.New("User canceled the operation.")
+	cases := []struct {
+		name      string
+		env       string
+		goos      string
+		badFile   bool
+		ringErr   error
+		wantIs    error
+		wantCause error
+		wantNot   []error
+		wantKept  bool
+	}{
+		{"refused keyring", "", "", false, orig, ErrKeyring, orig, []error{ErrFileCleanup}, false},
+		{"too big keyring", "", "", false, keyring.ErrSetDataTooBig, ErrKeyring, keyring.ErrSetDataTooBig, []error{ErrFileCleanup}, false},
+		{"fallback file failure", "", "linux", true, errors.New(`exec: "dbus-launch": executable file not found in $PATH`), nil, nil, []error{ErrKeyring, ErrFileCleanup}, false},
+		{"cleanup failure after keyring write", "", "", true, nil, ErrFileCleanup, nil, []error{ErrKeyring}, true},
+		{"forced file failure", "file", "", true, nil, nil, nil, []error{ErrKeyring, ErrFileCleanup}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := useTempFile(t)
+			if tc.badFile {
+				if err := os.WriteFile(path, []byte("{bad"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PRUSACTL_KEYRING", tc.env)
+			oldGOOS, oldWarned := goos, warned
+			if tc.goos != "" {
+				goos = tc.goos
+			}
+			warned = true
+			t.Cleanup(func() { goos, warned = oldGOOS, oldWarned })
+			if tc.ringErr != nil {
+				keyring.MockInitWithError(tc.ringErr)
+			} else {
+				keyring.MockInit()
+			}
+			t.Cleanup(keyring.MockInit)
+
+			err := Set("printer", "val")
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
+				t.Fatalf("got %v, want errors.Is(_, %v)", err, tc.wantIs)
+			}
+			if tc.wantCause != nil && !errors.Is(err, tc.wantCause) {
+				t.Fatalf("got %v, want errors.Is(_, %v)", err, tc.wantCause)
+			}
+			for _, target := range tc.wantNot {
+				if errors.Is(err, target) {
+					t.Fatalf("got %v, did not want errors.Is(_, %v)", err, target)
+				}
+			}
+			if tc.wantKept {
+				if v, gerr := keyring.Get(service, "printer"); gerr != nil || v != "val" {
+					t.Fatalf("keyring value after cleanup failure = (%q, %v), want saved value kept", v, gerr)
+				}
+			}
+		})
+	}
+}
