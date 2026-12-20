@@ -8,7 +8,9 @@
   while someone approves it in the server's web app (RFC 8628 device
   authorization; prusactl never approves anything itself). The token is saved
   in the keychain and the address in `local.json`; `prusactl local forget`
-  removes both. Tools try the direct route first, then Prusa Connect Local,
+  removes both. Pairing links keep HTTPS behind a reverse proxy. If saving
+  the token fails, the CLI explains how to revoke it and retry.
+  Tools try the direct route first, then Prusa Connect Local,
   then Prusa Connect, and `via: "local"` (`--via local`) forces it.
   `get_printer`, `list_printers`, `connection_status`, `get_camera_snapshot`,
   `list_supported_commands`, `send_command`, `get_command`, `control_print`,
