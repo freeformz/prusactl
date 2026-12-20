@@ -582,7 +582,7 @@ func orText(a, b any) any {
 	return b
 }
 
-func apiCommand(ctx context.Context, cc *connect.Client, openLink func() (*link.Client, error), args []string) error {
+func apiCommand(ctx context.Context, connectClient *connect.Client, openLink func() (*link.Client, error), args []string) error {
 	// Responses can carry the printer's API keys and camera tokens. Mask them
 	// unless asked, so output pasted into a chat or read by an agent doesn't
 	// leak them.
@@ -638,33 +638,33 @@ func apiCommand(ctx context.Context, cc *connect.Client, openLink func() (*link.
 	var resp *http.Response
 	switch {
 	case via == "local":
-		lcl, lerr := local.Open()
-		if lerr != nil {
-			return lerr
+		localClient, localErr := local.Open()
+		if localErr != nil {
+			return localErr
 		}
-		lcl.UserAgent = "prusactl/" + buildVersion()
+		localClient.UserAgent = "prusactl/" + buildVersion()
 		req := local.Request{Method: method, Path: escapedPath, Query: u.Query(), Manual: true}
 		if body != nil {
 			req.JSON = json.RawMessage(body)
 		}
-		resp, err = lcl.Do(ctx, req)
+		resp, err = localClient.Do(ctx, req)
 	case apiPath:
-		lc, lcErr := openLink()
-		if lc == nil {
-			return lcErr
+		linkClient, linkErr := openLink()
+		if linkClient == nil {
+			return linkErr
 		}
 		req := link.Request{Method: method, Path: u.Path, Query: u.Query()}
 		if body != nil {
 			req.Body = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 			req.ContentLength, req.ContentType = int64(len(body)), "application/json"
 		}
-		resp, err = lc.Do(ctx, req)
+		resp, err = linkClient.Do(ctx, req)
 	default:
 		req := connect.Request{Method: method, Path: u.Path, Query: u.Query()}
 		if body != nil {
 			req.JSON = json.RawMessage(body)
 		}
-		resp, err = cc.Do(ctx, req)
+		resp, err = connectClient.Do(ctx, req)
 	}
 	if err != nil {
 		return err
