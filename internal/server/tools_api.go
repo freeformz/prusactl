@@ -86,12 +86,12 @@ func (s *Server) addAPITool() {
 		}
 		var resp *http.Response
 		if route == "local" {
-			lc, lerr := s.lcl()
-			if lerr != nil {
-				return nil, nil, lerr
+			localClient, localErr := s.lcl()
+			if localErr != nil {
+				return nil, nil, localErr
 			}
 			req := local.Request{Method: method, Path: escapedPath, Query: q, JSON: in.Body, Manual: true}
-			resp, err = lc.Do(ctx, req)
+			resp, err = localClient.Do(ctx, req)
 		} else if direct {
 			if s.direct() == nil {
 				return nil, nil, s.directErr()

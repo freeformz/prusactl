@@ -55,26 +55,26 @@ func localCommand(ctx context.Context, o options, pos []string) error {
 		scopes = []string{local.ScopeRead}
 	}
 	cfg := local.Config{URL: origin}
-	c := local.New(cfg, "")
-	c.UserAgent = "prusactl/" + buildVersion()
-	p, err := c.StartPairing(ctx, name, scopes)
+	client := local.New(cfg, "")
+	client.UserAgent = "prusactl/" + buildVersion()
+	pairing, err := client.StartPairing(ctx, name, scopes)
 	if err != nil {
 		return fmt.Errorf("asking %s for a token: %w", origin, err)
 	}
-	link, err := verificationLink(origin, p)
+	link, err := verificationLink(origin, pairing)
 	if err != nil {
 		return err
 	}
 	// The link goes to stdout on a line of its own, so a script or an agent
 	// can pick it out; everything around it goes to stderr.
 	fmt.Fprintf(os.Stderr, "Open this link, sign in to the server, check that it shows the code %s, and approve %q (%s):\n",
-		p.UserCode, name, strings.Join(scopes, ", "))
+		pairing.UserCode, name, strings.Join(scopes, ", "))
 	fmt.Println(link)
 	if !o.on("no-open") && openBrowser(link) == nil {
 		fmt.Fprintln(os.Stderr, "(Opened it in your browser.)")
 	}
-	fmt.Fprintf(os.Stderr, "Waiting for the approval (up to %s)...\n", time.Duration(p.ExpiresIn)*time.Second)
-	cred, err := c.WaitForApproval(ctx, p, nil)
+	fmt.Fprintf(os.Stderr, "Waiting for the approval (up to %s)...\n", time.Duration(pairing.ExpiresIn)*time.Second)
+	cred, err := client.WaitForApproval(ctx, pairing, nil)
 	if err != nil {
 		return err
 	}
@@ -102,72 +102,72 @@ func localCommand(ctx context.Context, o options, pos []string) error {
 // verificationLink resolves the server's pairing URL against the trusted origin.
 // Relative paths and matching-host URLs (including http behind an HTTPS proxy)
 // keep their path and query on origin; other hosts and schemes are rejected.
-func verificationLink(origin string, p *local.Pairing) (string, error) {
-	base, err := url.Parse(origin)
-	if err != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") {
+func verificationLink(origin string, pairing *local.Pairing) (string, error) {
+	originURL, err := url.Parse(origin)
+	if err != nil || originURL.Host == "" || (originURL.Scheme != "http" && originURL.Scheme != "https") {
 		return "", fmt.Errorf("invalid server origin: %q", origin)
 	}
-	raw := strings.TrimSpace(p.VerificationURIComplete)
-	if raw == "" {
-		raw = strings.TrimSpace(p.VerificationURI)
+	rawLink := strings.TrimSpace(pairing.VerificationURIComplete)
+	if rawLink == "" {
+		rawLink = strings.TrimSpace(pairing.VerificationURI)
 	}
-	if raw == "" {
+	if rawLink == "" {
 		return "", fmt.Errorf("%s answered the pairing request without a verification link", local.Service)
 	}
-	if strings.Contains(raw, "\\") {
+	if strings.Contains(rawLink, "\\") {
 		return "", fmt.Errorf("%s returned an invalid verification link", local.Service)
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" || u.User != nil {
+	linkURL, err := url.Parse(rawLink)
+	if err != nil || linkURL.Opaque != "" || linkURL.User != nil {
 		return "", fmt.Errorf("%s returned an invalid verification link", local.Service)
 	}
-	if u.Scheme == "" && u.Host == "" {
-		if strings.HasPrefix(u.Path, "//") || (u.Path == "" && u.RawQuery == "") {
+	if linkURL.Scheme == "" && linkURL.Host == "" {
+		if strings.HasPrefix(linkURL.Path, "//") || (linkURL.Path == "" && linkURL.RawQuery == "") {
 			return "", fmt.Errorf("%s returned an invalid verification link", local.Service)
 		}
-		return base.ResolveReference(u).String(), nil
+		return originURL.ResolveReference(linkURL).String(), nil
 	}
-	if u.Scheme == "" {
+	if linkURL.Scheme == "" {
 		return "", fmt.Errorf("%s returned a verification link without a scheme", local.Service)
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", fmt.Errorf("%s returned a verification link with unsupported scheme %q", local.Service, u.Scheme)
+	if linkURL.Scheme != "http" && linkURL.Scheme != "https" {
+		return "", fmt.Errorf("%s returned a verification link with unsupported scheme %q", local.Service, linkURL.Scheme)
 	}
 	// Defense in depth: only open links on the origin the user chose, so a
 	// misconfigured proxy or hostile server cannot redirect approval elsewhere.
-	if !strings.EqualFold(u.Hostname(), base.Hostname()) {
+	if !strings.EqualFold(linkURL.Hostname(), originURL.Hostname()) {
 		return "", fmt.Errorf("%s returned a verification link for unexpected host %q (expected %q)",
-			local.Service, u.Host, base.Host)
+			local.Service, linkURL.Host, originURL.Host)
 	}
-	if u.Scheme == "https" && base.Scheme == "http" {
+	if linkURL.Scheme == "https" && originURL.Scheme == "http" {
 		// Keep HTTPS rather than downgrading. Treat omitted and explicit
 		// standard ports (80/443) consistently and reject mismatched ports.
-		basePort, linkPort := effectivePort(base), effectivePort(u)
-		if basePort == "80" && linkPort == "443" {
-			host := base.Hostname()
+		originPort, linkPort := effectivePort(originURL), effectivePort(linkURL)
+		if originPort == "80" && linkPort == "443" {
+			host := originURL.Hostname()
 			if strings.Contains(host, ":") {
 				host = "[" + host + "]"
 			}
-			u.Host = host
-		} else if linkPort == basePort {
-			u.Host = net.JoinHostPort(base.Hostname(), linkPort)
+			linkURL.Host = host
+		} else if linkPort == originPort {
+			linkURL.Host = net.JoinHostPort(originURL.Hostname(), linkPort)
 		} else {
 			return "", fmt.Errorf("%s returned a verification link for unexpected host %q (expected %q)",
-				local.Service, u.Host, base.Host)
+				local.Service, linkURL.Host, originURL.Host)
 		}
 	} else {
-		u.Scheme = base.Scheme
-		u.Host = base.Host
+		linkURL.Scheme = originURL.Scheme
+		linkURL.Host = originURL.Host
 	}
-	return u.String(), nil
+	return linkURL.String(), nil
 }
 
-// effectivePort returns u's explicit port, or the standard port for http/https.
-func effectivePort(u *url.URL) string {
-	if p := u.Port(); p != "" {
-		return p
+// effectivePort returns linkURL's explicit port, or the standard port for http/https.
+func effectivePort(linkURL *url.URL) string {
+	if port := linkURL.Port(); port != "" {
+		return port
 	}
-	if u.Scheme == "https" {
+	if linkURL.Scheme == "https" {
 		return "443"
 	}
 	return "80"
