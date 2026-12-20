@@ -142,6 +142,16 @@ var spellings = []spelling{
 	{"; pass version", "pass version", "pass --version"},
 	{"or delete it through Prusa Connect with",
 		`delete it through Prusa Connect with via="connect"`, "delete it through Prusa Connect with --via connect"},
+	{"pass the cursor the previous page returned, not an offset",
+		"pass the cursor the previous page returned, not an offset", "pass --cursor from the previous page, not --offset"},
+	{"; leave states out",
+		"leave states out", "leave --state out"},
+	{"pages jobs by offset, not cursor; leave cursor out",
+		"pages jobs by offset, not cursor; leave cursor out", "pages jobs by --offset, not --cursor; leave --cursor out"},
+	{"pass id: the job id list_jobs shows for Prusa Connect Local",
+		"pass id: the job id list_jobs shows for Prusa Connect Local", "pass the job id shown by `prusactl jobs` for Prusa Connect Local"},
+	{"pass job_id: the numeric job id list_jobs shows for Prusa Connect",
+		"pass job_id: the numeric job id list_jobs shows for Prusa Connect", "pass the numeric job id shown by `prusactl jobs` for Prusa Connect"},
 	// via=connect and via=direct reach the reader interpolated, so they are
 	// rewritten on their own rather than as part of a sentence.
 	{"", "via=connect", "--via connect"},

@@ -298,7 +298,7 @@ The printer's PrusaLink password is kept in the same keychain.
 | `respond_to_dialog` | Connect | Press a button on the printer's screen |
 | `list_supported_commands`, `send_command`, `get_command` | Connect | Every firmware command Connect exposes, with arguments and allowed states |
 | `get_queue`, `add_to_queue`, `remove_from_queue` | Connect | The print queue |
-| `list_jobs`, `get_job` | Connect | Print history, and the objects in a job that can be cancelled |
+| `list_jobs`, `get_job` | Local or Connect | Print history (Local returns flat `current` without `last`), and the objects in a job that can be cancelled |
 | `get_telemetry`, `list_events` | Connect | Telemetry history and the event log |
 | `list_connect_files` | Connect | Connect cloud storage |
 | `delete_connect_files` | Connect | Delete from Connect cloud storage, freeing the team's quota |
@@ -328,7 +328,7 @@ prusactl dialog BUTTON             answer a question on the printer's screen
 prusactl files ls|get|put|rm       browse and manage files on the printer
 prusactl cloud ls|rm               files in Prusa Connect's cloud storage
 prusactl queue ls|add|rm           the Prusa Connect print queue
-prusactl jobs [JOB-ID]             print history, or one job (Local or Connect; --cursor on Local)
+prusactl jobs [JOB-ID]             print history, or one job (Local or Connect; --cursor=VALUE on Local)
 prusactl events                    the printer's recent events
 prusactl telemetry                 recorded temperatures and speeds
 prusactl transfers                 file transfers in progress

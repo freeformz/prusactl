@@ -206,6 +206,16 @@ func TestRewritesReachTheReaderAsFlags(t *testing.T) {
 			"--via connect isn't possible here; leave --via out"},
 		{"/tmp/x.bgcode already exists; set overwrite to replace it", "add --overwrite to replace it"},
 		{"the account has 2 printers; pass printer as one of: a, b", "pass --printer as one of"},
+		{"Prusa Connect Local pages its history by cursor: pass the cursor the previous page returned, not an offset",
+			"pass --cursor from the previous page, not --offset"},
+		{"Prusa Connect Local can't filter its history by state; leave states out",
+			"leave --state out"},
+		{"Prusa Connect pages jobs by offset, not cursor; leave cursor out",
+			"pages jobs by --offset, not --cursor; leave --cursor out"},
+		{"pass id: the job id list_jobs shows for Prusa Connect Local",
+			"pass the job id shown by `prusactl jobs` for Prusa Connect Local"},
+		{"pass job_id: the numeric job id list_jobs shows for Prusa Connect",
+			"pass the numeric job id shown by `prusactl jobs` for Prusa Connect"},
 	} {
 		if got := asFlags(errors.New(tc.in)).Error(); !strings.Contains(got, tc.want) {
 			t.Errorf("asFlags(%q)\n = %q\nwant it to contain %q", tc.in, got, tc.want)

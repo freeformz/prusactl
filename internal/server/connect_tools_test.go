@@ -41,9 +41,12 @@ type fakeConnect struct {
 	renamedList bool // /app/printers lists them under another key
 	noState     bool // printer records carry no connect_state
 
-	events []map[string]any // newest first, as Connect returns them
-	queue  []map[string]any
-	gone   []string // file hashes the delete asked Connect to drop
+	events    []map[string]any // newest first, as Connect returns them
+	queue     []map[string]any
+	jobs      []map[string]any
+	jobsBody  string
+	jobsQuery string
+	gone      []string // file hashes the delete asked Connect to drop
 
 	// Cameras: the camera service (GraphQL + snapshots) and the old endpoints.
 	base          string // the fake's own URL
@@ -88,6 +91,17 @@ func (f *fakeConnect) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case r.URL.Path == "/app/printers/u1/queue":
 		_ = json.NewEncoder(w).Encode(map[string]any{"queue": f.queue})
+	case r.URL.Path == "/app/printers/u1/jobs":
+		f.jobsQuery = r.URL.RawQuery
+		if f.jobsBody != "" {
+			fmt.Fprint(w, f.jobsBody)
+			return
+		}
+		from, to := page(r, len(f.jobs))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jobs":  f.jobs[from:to],
+			"pager": map[string]any{"limit": to - from, "offset": from, "total": len(f.jobs)},
+		})
 	case r.URL.Path == "/app/printers/u1/jobs/59":
 		fmt.Fprint(w, `{"id":59,"state":"FIN_OK"}`)
 	case r.URL.Path == "/app/printers/u1/cameras":

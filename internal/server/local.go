@@ -232,6 +232,7 @@ func (s *Server) familyTarget(ctx context.Context, ref printerRef) (target, erro
 	default:
 		return target{}, fmt.Errorf("via must be local or connect (got %q)", ref.Via)
 	}
+	var localErr error
 	if via == "" {
 		lc, d, err := s.resolveLocal(ctx, ref.Printer)
 		switch {
@@ -239,6 +240,8 @@ func (s *Server) familyTarget(ctx context.Context, ref printerRef) (target, erro
 			return target{local: &localTarget{client: lc, device: d}, name: d.Name}, nil
 		case !errors.Is(err, local.ErrNotConfigured) && !s.session.SignedIn():
 			return target{}, err
+		case !errors.Is(err, local.ErrNotConfigured):
+			localErr = err
 		}
 	}
 	ref.Via = "connect"
@@ -249,7 +252,24 @@ func (s *Server) familyTarget(ctx context.Context, ref printerRef) (target, erro
 		}
 		return target{}, err
 	}
-	return target{name: p.Name, connect: p}, nil
+	t := target{name: p.Name, connect: p}
+	if localErr != nil {
+		t.note = localFallbackNote(localErr)
+	}
+	return t, nil
+}
+
+// localFallbackNote describes a Local-to-Connect fallback without echoing
+// response bodies, problem text, tokens, or raw error strings.
+func localFallbackNote(err error) string {
+	var ae *local.APIError
+	if errors.As(err, &ae) {
+		if text := http.StatusText(ae.Status); text != "" {
+			return fmt.Sprintf("used Prusa Connect because %s returned %d %s", local.Service, ae.Status, text)
+		}
+		return fmt.Sprintf("used Prusa Connect because %s returned HTTP %d", local.Service, ae.Status)
+	}
+	return "used Prusa Connect because " + local.Service + " failed"
 }
 
 // localDetail reads a device record.

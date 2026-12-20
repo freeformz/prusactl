@@ -2,9 +2,12 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -20,12 +23,15 @@ const localToken = "pcl-test-token"
 
 // fakeLocal is a stand-in Prusa Connect Local server with one printer.
 type fakeLocal struct {
-	mu       sync.Mutex
-	state    string
-	calls    []string
-	commands []map[string]any // bodies POSTed to .../commands
-	printed  []map[string]any // bodies POSTed to .../print
-	query    map[string]string
+	mu            sync.Mutex
+	state         string
+	calls         []string
+	commands      []map[string]any // bodies POSTed to .../commands
+	printed       []map[string]any // bodies POSTed to .../print
+	query         map[string]string
+	idle          bool
+	devicesStatus int
+	devicesBody   string
 }
 
 func (f *fakeLocal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +58,9 @@ func (f *fakeLocal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/v1/principal":
 		fmt.Fprint(w, `{"principal":"user:admin","username":"admin"}`)
+	case r.URL.Path == "/api/v1/devices" && f.devicesStatus != 0:
+		w.WriteHeader(f.devicesStatus)
+		fmt.Fprint(w, f.devicesBody)
 	case r.URL.Path == "/api/v1/devices":
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{device}, "total": 1, "limit": 50, "offset": 0})
 	case r.URL.Path == "/api/v1/devices/dev-1":
@@ -80,7 +89,11 @@ func (f *fakeLocal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"items":[{"path":"usb/a.bgcode","name":"a.bgcode","folder":false,"size":10,"read_only":false},
 			         {"path":"usb/b.bgcode","name":"b.bgcode","folder":false,"size":20,"read_only":false}]}`)
 	case r.URL.Path == "/api/v1/devices/dev-1/jobs":
-		fmt.Fprint(w, `{"current":{"id":"00000000-0000-7000-8000-000000000010","display_name":"Benchy","path":"/usb/benchy.bgcode","state":"PRINTING","started":"2026-08-26T09:14:05Z"}}`)
+		cur := `{"id":"00000000-0000-7000-8000-000000000010","display_name":"Benchy","path":"/usb/benchy.bgcode","state":"PRINTING","started":"2026-08-26T09:14:05Z"}`
+		if f.idle {
+			cur = `null`
+		}
+		fmt.Fprintf(w, `{"current":%s,"last":{"id":"00000000-0000-7000-8000-000000000001","display_name":"Bracket","path":"/usb/bracket.bgcode","state":"FINISHED","started":"2026-08-26T08:14:05Z"}}`, cur)
 	case r.URL.Path == "/api/v1/devices/dev-1/jobs/history":
 		if r.URL.Query().Get("cursor") == "next-1" {
 			fmt.Fprint(w, `{"items":[{"id":"00000000-0000-7000-8000-000000000002","path":"/usb/clip.bgcode","state":"STOPPED","started":"2026-08-26T04:14:05Z"}],"cursor":"","limit":10}`)
@@ -88,7 +101,13 @@ func (f *fakeLocal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprint(w, `{"items":[{"id":"00000000-0000-7000-8000-000000000001","display_name":"Bracket","path":"/usb/bracket.bgcode","state":"FINISHED","started":"2026-08-26T08:14:05Z"}],"cursor":"next-1","limit":10}`)
 	case r.URL.Path == "/api/v1/jobs/00000000-0000-7000-8000-000000000010":
-		fmt.Fprint(w, `{"id":"00000000-0000-7000-8000-000000000010","display_name":"Benchy","path":"/usb/benchy.bgcode","state":"PRINTING","started":"2026-08-26T09:14:05Z"}`)
+		fmt.Fprint(w, `{"id":"00000000-0000-7000-8000-000000000010","device_id":"dev-1","display_name":"Benchy","path":"/usb/benchy.bgcode","state":"PRINTING","started":"2026-08-26T09:14:05Z"}`)
+	case r.URL.Path == "/api/v1/jobs/job-other-device":
+		fmt.Fprint(w, `{"id":"job-other-device","device_id":"dev-2","display_name":"Other","state":"FINISHED","started":"2026-08-26T09:14:05Z"}`)
+	case r.URL.Path == "/api/v1/jobs/job-missing-device":
+		fmt.Fprint(w, `{"id":"job-missing-device","display_name":"NoDevice","state":"FINISHED","started":"2026-08-26T09:14:05Z"}`)
+	case r.URL.Path == "/api/v1/jobs/job-blank-device":
+		fmt.Fprint(w, `{"id":"job-blank-device","device_id":"  ","display_name":"BlankDevice","state":"FINISHED","started":"2026-08-26T09:14:05Z"}`)
 	case r.URL.Path == "/api/v1/cameras":
 		fmt.Fprint(w, `{"items":[{"name":"cam1","type":"rtsp","device_id":"dev-1","formats":[],"serving":true,"snapshot":true,"stream":false,"watch":false}]}`)
 	case r.URL.Path == "/api/v1/cameras/cam1/snapshot":
@@ -285,9 +304,42 @@ func TestLocalJobs(t *testing.T) {
 	fl := &fakeLocal{state: "PRINTING"}
 	cs := localTools(t, fl, nil)
 
+	decode := func(text string, isErr bool) map[string]json.RawMessage {
+		t.Helper()
+		var m map[string]json.RawMessage
+		if isErr || json.Unmarshal([]byte(text), &m) != nil {
+			t.Fatalf("list_jobs: isErr=%v text=%s", isErr, text)
+		}
+		return m
+	}
 	text, isErr := call(t, cs, "list_jobs", map[string]any{})
-	if isErr || !strings.Contains(text, `"via":"local"`) || !strings.Contains(text, `"cursor":"next-1"`) || !strings.Contains(text, `"current":{"current":`) {
-		t.Fatalf("list_jobs: %s", text)
+	active := decode(text, isErr)
+	var cur struct {
+		ID          string
+		DisplayName string `json:"display_name"`
+		Current     json.RawMessage
+	}
+	if _, last := active["last"]; last || json.Unmarshal(active["current"], &cur) != nil ||
+		cur.ID != "00000000-0000-7000-8000-000000000010" || cur.DisplayName != "Benchy" || len(cur.Current) != 0 ||
+		!strings.Contains(text, `"via":"local"`) || !strings.Contains(text, `"cursor":"next-1"`) {
+		t.Fatalf("active list_jobs: %s", text)
+	}
+	fl.idle = true
+	text, isErr = call(t, cs, "list_jobs", map[string]any{})
+	idle := decode(text, isErr)
+	if _, hasCur := idle["current"]; hasCur || idle["last"] != nil || !strings.Contains(text, `"items"`) {
+		t.Fatalf("idle list_jobs: %s", text)
+	}
+	for _, tc := range []struct {
+		args    map[string]any
+		wantErr string
+	}{
+		{map[string]any{"offset": 10}, "not an offset"},
+		{map[string]any{"states": []string{"FIN_OK"}}, "leave states out"},
+	} {
+		if text, isErr = call(t, cs, "list_jobs", tc.args); !isErr || !strings.Contains(text, tc.wantErr) {
+			t.Fatalf("local list_jobs %v: isErr=%v text=%s", tc.args, isErr, text)
+		}
 	}
 	text, isErr = call(t, cs, "list_jobs", map[string]any{"cursor": "next-1"})
 	if isErr || strings.Contains(text, `"current"`) || !strings.Contains(text, "/usb/clip.bgcode") {
@@ -296,33 +348,101 @@ func TestLocalJobs(t *testing.T) {
 	if q := fl.query["/api/v1/devices/dev-1/jobs/history"]; q != "cursor=next-1&limit=10" {
 		t.Fatalf("history query = %q", q)
 	}
-	text, isErr = call(t, cs, "get_job", map[string]any{"id": "00000000-0000-7000-8000-000000000010"})
-	if isErr || !strings.Contains(text, `"via":"local"`) || !strings.Contains(text, `"display_name":"Benchy"`) {
+	if text, isErr = call(t, cs, "get_job", map[string]any{"id": "00000000-0000-7000-8000-000000000010"}); isErr || !strings.Contains(text, `"via":"local"`) || !strings.Contains(text, `"display_name":"Benchy"`) {
 		t.Fatalf("get_job: %s", text)
 	}
-
-	text, isErr = call(t, cs, "get_job", map[string]any{"id": "  "})
-	if !isErr || !strings.Contains(text, "pass id") {
-		t.Fatalf("local get_job empty id: isErr=%v text=%s", isErr, text)
+	for _, tc := range []struct{ id, wantErr string }{
+		{"job-other-device", `belongs to device "dev-2"`},
+		{"job-missing-device", `without "device_id"`},
+		{"job-blank-device", `without "device_id"`},
+		{"  ", "pass id"},
+	} {
+		if text, isErr = call(t, cs, "get_job", map[string]any{"id": tc.id}); !isErr || !strings.Contains(text, tc.wantErr) {
+			t.Fatalf("local get_job %q: isErr=%v text=%s", tc.id, isErr, text)
+		}
 	}
 
-	// On Connect, reject cursor and non-numeric/empty id; accept numeric job_id.
-	cc := connectConnectTools(t, &fakeConnect{state: "IDLE"})
-	text, isErr = call(t, cc, "list_jobs", map[string]any{"cursor": "next-1"})
-	if !isErr || !strings.Contains(text, "not cursor") {
+	// On Connect: uppercase state filters, next_offset, reject cursor/uuid/empty, accept numeric job_id.
+	fc := &fakeConnect{state: "IDLE", jobs: []map[string]any{{"id": 59, "state": "FIN_OK"}, {"id": 58, "state": "FIN_STOPPED"}, {"id": 57, "state": "FIN_ERROR"}}}
+	cc := connectConnectTools(t, fc)
+	text, isErr = call(t, cc, "list_jobs", map[string]any{"via": "connect", "states": []string{"fin_ok", "printing"}, "limit": 1, "offset": 0})
+	vals, err := url.ParseQuery(fc.jobsQuery)
+	if isErr || err != nil || !strings.Contains(text, `"next_offset":1`) || strings.Contains(text, `"note"`) ||
+		!reflect.DeepEqual(vals["state"], []string{"FIN_OK", "PRINTING"}) || vals.Get("limit") != "1" {
+		t.Fatalf("connect list_jobs: isErr=%v err=%v query=%q text=%s", isErr, err, fc.jobsQuery, text)
+	}
+	if text, isErr = call(t, cc, "list_jobs", map[string]any{"via": "connect", "limit": 1, "offset": 2}); isErr || strings.Contains(text, `"next_offset"`) {
+		t.Fatalf("connect last page list_jobs: isErr=%v text=%s", isErr, text)
+	}
+	if text, isErr = call(t, cc, "list_jobs", map[string]any{"via": "connect", "cursor": "next-1"}); !isErr || !strings.Contains(text, "not cursor") {
 		t.Fatalf("connect list_jobs with cursor: isErr=%v text=%s", isErr, text)
 	}
-	for name, args := range map[string]map[string]any{
-		"uuid":  {"id": "00000000-0000-7000-8000-000000000010"},
-		"empty": {"id": " "},
-	} {
-		text, isErr = call(t, cc, "get_job", args)
-		if !isErr || !strings.Contains(text, "pass job_id") {
+	for name, args := range map[string]map[string]any{"uuid": {"via": "connect", "id": "00000000-0000-7000-8000-000000000010"}, "empty": {"id": " "}} {
+		if text, isErr = call(t, cc, "get_job", args); !isErr || !strings.Contains(text, "pass job_id") {
 			t.Fatalf("connect get_job %s: isErr=%v text=%s", name, isErr, text)
 		}
 	}
-	text, isErr = call(t, cc, "get_job", map[string]any{"job_id": 59, "id": "59"})
-	if isErr || !strings.Contains(text, `"id":59`) {
+	if text, isErr = call(t, cc, "get_job", map[string]any{"job_id": 59, "id": "59"}); isErr || !strings.Contains(text, `"id":59`) {
 		t.Fatalf("connect get_job numeric: isErr=%v text=%s", isErr, text)
+	}
+}
+
+func TestJobsLocalOnlyInputsAndFallbackNote(t *testing.T) {
+	lsrv := httptest.NewServer(&fakeLocal{state: "IDLE", devicesStatus: http.StatusUnauthorized, devicesBody: `{"code":"core.auth/TOKEN_INVALID","title":"bad ` + localToken + `"}`})
+	t.Cleanup(lsrv.Close)
+	lc := local.New(local.Config{URL: lsrv.URL}, localToken)
+	fc := &fakeConnect{state: "IDLE", jobs: []map[string]any{{"id": 59, "state": "FIN_OK"}}}
+	cs := connectConnectTools(t, fc, func(s *Server) { s.openLocal = func() (*local.Client, error) { return lc, nil } })
+
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"list_jobs", map[string]any{"cursor": "next-1"}},
+		{"get_job", map[string]any{"id": "00000000-0000-7000-8000-000000000010"}},
+	} {
+		if text, isErr := call(t, cs, tc.tool, tc.args); !isErr || !strings.Contains(text, "401 Unauthorized") {
+			t.Fatalf("%s with failing local: isErr=%v text=%s", tc.tool, isErr, text)
+		}
+	}
+	if fc.jobsQuery != "" {
+		t.Fatalf("local-only input fell back to Connect: query=%q", fc.jobsQuery)
+	}
+	if text, isErr := call(t, cs, "list_jobs", map[string]any{}); isErr || !strings.Contains(text, `"id":59`) || !strings.Contains(text, "Prusa Connect Local returned 401 Unauthorized") || strings.Contains(text, localToken) {
+		t.Fatalf("plain list_jobs fallback: isErr=%v text=%s", isErr, text)
+	}
+	fc.jobsBody = "null"
+	if text, isErr := call(t, cs, "list_jobs", map[string]any{}); isErr || text != "null" {
+		t.Fatalf("null Connect fallback: isErr=%v text=%s", isErr, text)
+	}
+	fc.jobsBody = ""
+	if text, isErr := call(t, cs, "list_jobs", map[string]any{"via": "connect"}); isErr || !strings.Contains(text, `"id":59`) || strings.Contains(text, `"note"`) {
+		t.Fatalf("explicit via=connect list_jobs: isErr=%v text=%s", isErr, text)
+	}
+
+	noLocal := connectConnectTools(t, &fakeConnect{state: "IDLE"})
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"list_jobs", map[string]any{"cursor": "next-1"}},
+		{"get_job", map[string]any{"id": "00000000-0000-7000-8000-000000000010"}},
+	} {
+		if text, isErr := call(t, noLocal, tc.tool, tc.args); !isErr || !strings.Contains(text, "no Prusa Connect Local server is paired") {
+			t.Fatalf("%s without local: isErr=%v text=%s", tc.tool, isErr, text)
+		}
+	}
+
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&local.APIError{Status: 500, Problem: local.Problem{Code: "secret-code", Title: "secret-title", Detail: "secret-detail"}, Body: "secret-body"}, "used Prusa Connect because Prusa Connect Local returned 500 Internal Server Error"},
+		{&local.APIError{Status: 499, Body: "secret-body"}, "used Prusa Connect because Prusa Connect Local returned HTTP 499"},
+		{errors.New("secret-raw-error"), "used Prusa Connect because Prusa Connect Local failed"},
+	} {
+		if got := localFallbackNote(tc.err); got != tc.want || strings.Contains(got, "secret") {
+			t.Errorf("localFallbackNote(%v) = %q, want %q", tc.err, got, tc.want)
+		}
 	}
 }
