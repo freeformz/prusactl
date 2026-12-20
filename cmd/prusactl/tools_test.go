@@ -10,14 +10,24 @@ import (
 	"time"
 )
 
-// stamp turns Connect's epoch seconds into a time a person reads. Anything
-// that isn't a time comes back unchanged, so a field the API stopped sending
-// prints as itself instead of as 1970.
+// stamp turns Connect's epoch seconds or Connect Local's RFC 3339 timestamps
+// into a time a person reads. Anything that isn't a time comes back unchanged,
+// so a field the API stopped sending prints as itself instead of as 1970.
 func TestStampOnlyConvertsTimes(t *testing.T) {
 	want := time.Unix(1790653558, 0).Local().Format(time.DateTime)
 	for _, in := range []string{"1790653558", "1790653558.077908"} {
 		if got := stamp(in); got != want {
 			t.Errorf("stamp(%q) = %q, want %q", in, got, want)
+		}
+	}
+	wantRFC := time.Date(2026, 8, 26, 9, 14, 5, 0, time.UTC).Local().Format(time.DateTime)
+	for _, in := range []string{
+		"2026-08-26T09:14:05Z",
+		"2026-08-26T09:14:05.123Z",
+		"2026-08-26T11:14:05+02:00",
+	} {
+		if got := stamp(in); got != wantRFC {
+			t.Errorf("stamp(%q) = %q, want %q", in, got, wantRFC)
 		}
 	}
 	for _, in := range []string{"", "FINISHED", "not a time"} {

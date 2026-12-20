@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -635,61 +636,138 @@ func jobsCmd(ctx context.Context, o options, pos []string) error {
 		return err
 	}
 	if len(pos) == 1 {
-		id, err := strconv.ParseInt(pos[0], 10, 64)
+		args, err := jobArgs(o, pos[0])
 		if err != nil {
-			return fmt.Errorf("jobs: %q is not a job id", pos[0])
+			return err
 		}
-		args := printerArgs(o)
-		args["job_id"] = id
 		return runTool(ctx, "get_job", args, o.on("json"), func(raw json.RawMessage) error {
-			j := decodeMap(raw)
-			name := field(j, "file", "display_name")
-			if name == "" {
-				name = field(j, "path")
-			}
-			fmt.Printf("%s\n", name)
-			fmt.Printf("  job %s, %s\n", field(j, "id"), field(j, "state"))
-			if st := stamp(field(j, "start")); st != "" {
-				fmt.Printf("  started %s\n", st)
-			}
-			if en := stamp(field(j, "end")); en != "" {
-				fmt.Printf("  ended   %s\n", en)
-			}
-			if h := field(j, "print_height"); h != "" {
-				fmt.Printf("  printed %s mm tall\n", h)
-			}
+			renderJob(os.Stdout, decodeMap(raw))
 			return nil
 		})
 	}
-	args, err := pageArgs(o, printerArgs(o))
+	args, err := jobsListArgs(o)
 	if err != nil {
 		return err
+	}
+	return runTool(ctx, "list_jobs", args, o.on("json"), func(raw json.RawMessage) error {
+		renderJobs(os.Stdout, decodeMap(raw))
+		return nil
+	})
+}
+
+func jobArgs(o options, rawID string) (map[string]any, error) {
+	if o.given("cursor") {
+		return nil, errors.New("jobs: --cursor only applies when listing jobs")
+	}
+	args := printerArgs(o)
+	via := strings.ToLower(strings.TrimSpace(o.str("via")))
+	rawID = strings.TrimSpace(rawID)
+	if rawID == "" {
+		return nil, errors.New("jobs: job id cannot be empty")
+	}
+	switch via {
+	case "local":
+		args["id"] = rawID
+	case "connect":
+		id, err := strconv.ParseInt(rawID, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("jobs: %q is not a job id", rawID)
+		}
+		args["job_id"] = id
+	default:
+		args["id"] = rawID
+		if id, err := strconv.ParseInt(rawID, 10, 64); err == nil {
+			args["job_id"] = id
+		}
+	}
+	return args, nil
+}
+
+func jobsListArgs(o options) (map[string]any, error) {
+	args, err := pageArgs(o, printerArgs(o))
+	if err != nil {
+		return nil, err
+	}
+	if c := o.str("cursor"); c != "" {
+		args["cursor"] = c
 	}
 	if st := o.str("state"); st != "" {
 		args["states"] = strings.Split(st, ",")
 	}
-	return runTool(ctx, "list_jobs", args, o.on("json"), func(raw json.RawMessage) error {
-		list := rows(decodeMap(raw), "jobs")
-		if len(list) == 0 {
-			fmt.Println("No jobs.")
-			return nil
+	return args, nil
+}
+
+func jobName(j map[string]any) string {
+	for _, s := range []string{field(j, "file", "display_name"), field(j, "file", "name"), field(j, "display_name"), field(j, "path")} {
+		if s != "" {
+			return s
 		}
-		fmt.Printf("%-8s %-12s %-20s %s\n", "ID", "STATE", "STARTED", "FILE")
+	}
+	return ""
+}
+
+func jobTime(j map[string]any, a, b string) string {
+	if v := field(j, a); v != "" {
+		return stamp(v)
+	}
+	return stamp(field(j, b))
+}
+
+// jobsList reads rows from Connect's jobs list or Connect Local's current and
+// history.items pages, plus Local's next-page cursor when present.
+func jobsList(m map[string]any) ([]map[string]any, string) {
+	if list := rows(m, "jobs"); len(list) > 0 {
+		return list, ""
+	}
+	var list []map[string]any
+	if cur, ok := m["current"].(map[string]any); ok {
+		if job, ok := cur["current"].(map[string]any); ok && len(job) > 0 {
+			list = append(list, job)
+		}
+	}
+	hist, _ := m["history"].(map[string]any)
+	return append(list, rows(hist, "items")...), field(hist, "cursor")
+}
+
+func renderJobs(w io.Writer, m map[string]any) {
+	list, cursor := jobsList(m)
+	if len(list) == 0 {
+		fmt.Fprintln(w, "No jobs.")
+	} else {
+		idWidth := 8
 		for _, j := range list {
-			name := field(j, "file", "display_name")
-			if name == "" {
-				name = field(j, "file", "name")
-			}
-			if name == "" {
-				name = field(j, "path")
-			}
+			idWidth = max(idWidth, len(field(j, "id")))
+		}
+		fmt.Fprintf(w, "%-*s %-12s %-20s %s\n", idWidth, "ID", "STATE", "STARTED", "FILE")
+		for _, j := range list {
+			name := jobName(j)
 			if name == "" {
 				name = "-" // Connect kept no file for this one
 			}
-			fmt.Printf("%-8s %-12s %-20s %s\n", field(j, "id"), field(j, "state"), stamp(field(j, "start")), name)
+			fmt.Fprintf(w, "%-*s %-12s %-20s %s\n", idWidth, field(j, "id"), field(j, "state"), jobTime(j, "start", "started"), name)
 		}
-		return nil
-	})
+	}
+	if cursor != "" {
+		fmt.Fprintf(w, "\nnext page: --cursor %s\n", cursor)
+	}
+}
+
+func renderJob(w io.Writer, m map[string]any) {
+	j := m
+	if nested, ok := m["job"].(map[string]any); ok {
+		j = nested
+	}
+	fmt.Fprintf(w, "%s\n", jobName(j))
+	fmt.Fprintf(w, "  job %s, %s\n", field(j, "id"), field(j, "state"))
+	if st := jobTime(j, "start", "started"); st != "" {
+		fmt.Fprintf(w, "  started %s\n", st)
+	}
+	if en := jobTime(j, "end", "ended"); en != "" {
+		fmt.Fprintf(w, "  ended   %s\n", en)
+	}
+	if h := field(j, "print_height"); h != "" {
+		fmt.Fprintf(w, "  printed %s mm tall\n", h)
+	}
 }
 
 // --- firmware commands -------------------------------------------------------------------

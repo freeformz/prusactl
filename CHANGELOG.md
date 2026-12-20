@@ -19,6 +19,9 @@
   `SET_CHAMBER_LED_INTENSITY` is sent as `core.command.set_chamber_led_intensity`,
   with its arguments as text. `PRUSACTL_LOCAL_URL` and `PRUSACTL_LOCAL_TOKEN`
   override the saved pairing.
+- `prusactl jobs` now works through Prusa Connect Local (current print,
+  history with `--cursor`, and text job IDs); `list_jobs` rejects `cursor` on
+  Connect and `get_job` requires a numeric `job_id` there.
 
 ## 0.3.0 (2026-10-10)
 

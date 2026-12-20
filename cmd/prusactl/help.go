@@ -269,9 +269,13 @@ used; with several, name one with --printer, or give --team directly.`,
 		Name:    "jobs",
 		Args:    "[JOB-ID]",
 		Summary: "Print history, or one job",
-		Help:    `Needs Prusa Connect.`,
+		Help: `Uses Prusa Connect Local when configured, or Prusa Connect; pass --via connect
+to force Connect (for example with numeric Connect job ids, --offset, or --state).
+Through Local, lists the current print on the first page and pages history with
+--cursor. Needs Prusa Connect Local or Prusa Connect.`,
 		Flags: flags(printerFlags, pageFlags, []flagSpec{
-			{Name: "state", Value: "LIST", Usage: "filter by state, e.g. FIN_OK,FIN_ERROR"},
+			{Name: "cursor", Value: "CURSOR", Usage: "next page cursor from the previous page (Prusa Connect Local)"},
+			{Name: "state", Value: "LIST", Usage: "filter by state, e.g. FIN_OK,FIN_ERROR (Prusa Connect)"},
 		}),
 		Pos: []posArg{{Label: "job id"}},
 	},

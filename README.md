@@ -328,7 +328,7 @@ prusactl dialog BUTTON             answer a question on the printer's screen
 prusactl files ls|get|put|rm       browse and manage files on the printer
 prusactl cloud ls|rm               files in Prusa Connect's cloud storage
 prusactl queue ls|add|rm           the Prusa Connect print queue
-prusactl jobs [JOB-ID]             print history, or one job
+prusactl jobs [JOB-ID]             print history, or one job (Local or Connect; --cursor on Local)
 prusactl events                    the printer's recent events
 prusactl telemetry                 recorded temperatures and speeds
 prusactl transfers                 file transfers in progress

@@ -61,6 +61,9 @@ func (s *Server) addJobTools() {
 			return jsonResult(withVia(t, out))
 		}
 		p := t.connect
+		if in.Cursor != "" {
+			return nil, nil, errors.New("Prusa Connect pages jobs by offset, not cursor; leave cursor out")
+		}
 		q := pageQuery(in.Limit, in.Offset, 10)
 		for _, st := range in.States {
 			q.Add("state", strings.ToUpper(st))
@@ -95,6 +98,9 @@ func (s *Server) addJobTools() {
 				"note": "objects lists what is on the plate; cancel one with send_command CANCEL_OBJECT and kwargs {\"id\": its id}"}))
 		}
 		p := t.connect
+		if in.JobID == 0 {
+			return nil, nil, errors.New("pass job_id: the numeric job id list_jobs shows for Prusa Connect")
+		}
 		var out json.RawMessage
 		if err := s.connect.Get(ctx, printerPath(p.UUID, "jobs", strconv.FormatInt(in.JobID, 10)), nil, &out); err != nil {
 			return nil, nil, err

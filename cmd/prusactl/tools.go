@@ -309,17 +309,20 @@ func decodeMap(raw json.RawMessage) map[string]any {
 	return m
 }
 
-// stamp turns one of Connect's epoch seconds into a local time. Anything that
-// isn't a time is handed back unchanged, so a missing field prints as itself.
+// stamp turns Connect's epoch seconds or Connect Local's RFC 3339 time into a
+// local time. Anything that isn't a time is handed back unchanged, so a missing
+// field prints as itself.
 func stamp(v string) string {
 	if v == "" {
 		return ""
 	}
-	secs, err := strconv.ParseFloat(v, 64)
-	if err != nil {
-		return v
+	if secs, err := strconv.ParseFloat(v, 64); err == nil {
+		return time.Unix(int64(secs), 0).Local().Format(time.DateTime)
 	}
-	return time.Unix(int64(secs), 0).Local().Format(time.DateTime)
+	if ts, err := time.Parse(time.RFC3339Nano, v); err == nil {
+		return ts.Local().Format(time.DateTime)
+	}
+	return v
 }
 
 // numbers pulls the readings out of one of Connect's sparse data series,

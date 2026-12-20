@@ -88,6 +88,8 @@ func (f *fakeConnect) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case r.URL.Path == "/app/printers/u1/queue":
 		_ = json.NewEncoder(w).Encode(map[string]any{"queue": f.queue})
+	case r.URL.Path == "/app/printers/u1/jobs/59":
+		fmt.Fprint(w, `{"id":59,"state":"FIN_OK"}`)
 	case r.URL.Path == "/app/printers/u1/cameras":
 		if f.noCameras {
 			fmt.Fprint(w, `{"cameras":[]}`)

@@ -79,6 +79,16 @@ func (f *fakeLocal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"directory":{"path":"usb","name":"usb","folder":true,"size":0,"read_only":false},
 			"items":[{"path":"usb/a.bgcode","name":"a.bgcode","folder":false,"size":10,"read_only":false},
 			         {"path":"usb/b.bgcode","name":"b.bgcode","folder":false,"size":20,"read_only":false}]}`)
+	case r.URL.Path == "/api/v1/devices/dev-1/jobs":
+		fmt.Fprint(w, `{"current":{"id":"00000000-0000-7000-8000-000000000010","display_name":"Benchy","path":"/usb/benchy.bgcode","state":"PRINTING","started":"2026-08-26T09:14:05Z"}}`)
+	case r.URL.Path == "/api/v1/devices/dev-1/jobs/history":
+		if r.URL.Query().Get("cursor") == "next-1" {
+			fmt.Fprint(w, `{"items":[{"id":"00000000-0000-7000-8000-000000000002","path":"/usb/clip.bgcode","state":"STOPPED","started":"2026-08-26T04:14:05Z"}],"cursor":"","limit":10}`)
+			return
+		}
+		fmt.Fprint(w, `{"items":[{"id":"00000000-0000-7000-8000-000000000001","display_name":"Bracket","path":"/usb/bracket.bgcode","state":"FINISHED","started":"2026-08-26T08:14:05Z"}],"cursor":"next-1","limit":10}`)
+	case r.URL.Path == "/api/v1/jobs/00000000-0000-7000-8000-000000000010":
+		fmt.Fprint(w, `{"id":"00000000-0000-7000-8000-000000000010","display_name":"Benchy","path":"/usb/benchy.bgcode","state":"PRINTING","started":"2026-08-26T09:14:05Z"}`)
 	case r.URL.Path == "/api/v1/cameras":
 		fmt.Fprint(w, `{"items":[{"name":"cam1","type":"rtsp","device_id":"dev-1","formats":[],"serving":true,"snapshot":true,"stream":false,"watch":false}]}`)
 	case r.URL.Path == "/api/v1/cameras/cam1/snapshot":
@@ -268,5 +278,51 @@ func TestLocalStatusNeverShowsTheToken(t *testing.T) {
 	text, isErr = call(t, cs, "api_request", map[string]any{"path": "/api/v1/principal", "via": "local"})
 	if isErr || !strings.Contains(text, `"via":"local"`) || !strings.Contains(text, "user:admin") {
 		t.Fatalf("api_request via=local: %s", text)
+	}
+}
+
+func TestLocalJobs(t *testing.T) {
+	fl := &fakeLocal{state: "PRINTING"}
+	cs := localTools(t, fl, nil)
+
+	text, isErr := call(t, cs, "list_jobs", map[string]any{})
+	if isErr || !strings.Contains(text, `"via":"local"`) || !strings.Contains(text, `"cursor":"next-1"`) || !strings.Contains(text, `"current":{"current":`) {
+		t.Fatalf("list_jobs: %s", text)
+	}
+	text, isErr = call(t, cs, "list_jobs", map[string]any{"cursor": "next-1"})
+	if isErr || strings.Contains(text, `"current"`) || !strings.Contains(text, "/usb/clip.bgcode") {
+		t.Fatalf("list_jobs cursor: %s", text)
+	}
+	if q := fl.query["/api/v1/devices/dev-1/jobs/history"]; q != "cursor=next-1&limit=10" {
+		t.Fatalf("history query = %q", q)
+	}
+	text, isErr = call(t, cs, "get_job", map[string]any{"id": "00000000-0000-7000-8000-000000000010"})
+	if isErr || !strings.Contains(text, `"via":"local"`) || !strings.Contains(text, `"display_name":"Benchy"`) {
+		t.Fatalf("get_job: %s", text)
+	}
+
+	text, isErr = call(t, cs, "get_job", map[string]any{"id": "  "})
+	if !isErr || !strings.Contains(text, "pass id") {
+		t.Fatalf("local get_job empty id: isErr=%v text=%s", isErr, text)
+	}
+
+	// On Connect, reject cursor and non-numeric/empty id; accept numeric job_id.
+	cc := connectConnectTools(t, &fakeConnect{state: "IDLE"})
+	text, isErr = call(t, cc, "list_jobs", map[string]any{"cursor": "next-1"})
+	if !isErr || !strings.Contains(text, "not cursor") {
+		t.Fatalf("connect list_jobs with cursor: isErr=%v text=%s", isErr, text)
+	}
+	for name, args := range map[string]map[string]any{
+		"uuid":  {"id": "00000000-0000-7000-8000-000000000010"},
+		"empty": {"id": " "},
+	} {
+		text, isErr = call(t, cc, "get_job", args)
+		if !isErr || !strings.Contains(text, "pass job_id") {
+			t.Fatalf("connect get_job %s: isErr=%v text=%s", name, isErr, text)
+		}
+	}
+	text, isErr = call(t, cc, "get_job", map[string]any{"job_id": 59, "id": "59"})
+	if isErr || !strings.Contains(text, `"id":59`) {
+		t.Fatalf("connect get_job numeric: isErr=%v text=%s", isErr, text)
 	}
 }
