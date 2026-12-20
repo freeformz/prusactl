@@ -656,8 +656,10 @@ func jobsCmd(ctx context.Context, o options, pos []string) error {
 }
 
 func jobArgs(o options, rawID string) (map[string]any, error) {
-	if o.given("cursor") {
-		return nil, errors.New("jobs: --cursor only applies when listing jobs")
+	for _, f := range []string{"cursor", "limit", "offset", "state"} {
+		if o.given(f) {
+			return nil, fmt.Errorf("jobs: --%s only applies when listing jobs", f)
+		}
 	}
 	args := printerArgs(o)
 	via := strings.ToLower(strings.TrimSpace(o.str("via")))
@@ -713,24 +715,29 @@ func jobTime(j map[string]any, a, b string) string {
 	return stamp(field(j, b))
 }
 
-// jobsList reads rows from Connect's jobs list or Connect Local's current and
-// history.items pages, plus Local's next-page cursor when present.
+// jobsList reads rows from Connect's jobs list or Connect Local's flattened
+// current job and history.items page, plus the next-page flag hint when present.
 func jobsList(m map[string]any) ([]map[string]any, string) {
-	if list := rows(m, "jobs"); len(list) > 0 {
-		return list, ""
-	}
-	var list []map[string]any
-	if cur, ok := m["current"].(map[string]any); ok {
-		if job, ok := cur["current"].(map[string]any); ok && len(job) > 0 {
-			list = append(list, job)
+	if field(m, "via") == "local" {
+		var list []map[string]any
+		if cur, ok := m["current"].(map[string]any); ok && len(cur) > 0 {
+			list = append(list, cur)
 		}
+		hist, _ := m["history"].(map[string]any)
+		if cursor := field(hist, "cursor"); cursor != "" {
+			return append(list, rows(hist, "items")...), "--cursor=" + cursor
+		}
+		return append(list, rows(hist, "items")...), ""
 	}
-	hist, _ := m["history"].(map[string]any)
-	return append(list, rows(hist, "items")...), field(hist, "cursor")
+	next := ""
+	if n := field(m, "next_offset"); n != "" {
+		next = "--offset " + n
+	}
+	return rows(m, "jobs"), next
 }
 
 func renderJobs(w io.Writer, m map[string]any) {
-	list, cursor := jobsList(m)
+	list, next := jobsList(m)
 	if len(list) == 0 {
 		fmt.Fprintln(w, "No jobs.")
 	} else {
@@ -747,17 +754,26 @@ func renderJobs(w io.Writer, m map[string]any) {
 			fmt.Fprintf(w, "%-*s %-12s %-20s %s\n", idWidth, field(j, "id"), field(j, "state"), jobTime(j, "start", "started"), name)
 		}
 	}
-	if cursor != "" {
-		fmt.Fprintf(w, "\nnext page: --cursor %s\n", cursor)
+	if next != "" {
+		fmt.Fprintf(w, "\nnext page: %s\n", next)
+	}
+	if note := field(m, "note"); note != "" {
+		fmt.Fprintf(w, "\n%s\n", note)
 	}
 }
 
 func renderJob(w io.Writer, m map[string]any) {
 	j := m
-	if nested, ok := m["job"].(map[string]any); ok {
-		j = nested
+	if field(m, "via") == "local" {
+		if nested, ok := m["job"].(map[string]any); ok {
+			j = nested
+		}
 	}
-	fmt.Fprintf(w, "%s\n", jobName(j))
+	name := jobName(j)
+	if name == "" {
+		name = "-"
+	}
+	fmt.Fprintf(w, "%s\n", name)
 	fmt.Fprintf(w, "  job %s, %s\n", field(j, "id"), field(j, "state"))
 	if st := jobTime(j, "start", "started"); st != "" {
 		fmt.Fprintf(w, "  started %s\n", st)

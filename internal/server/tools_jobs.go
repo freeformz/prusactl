@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -28,10 +29,16 @@ func (s *Server) addJobTools() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "list_jobs",
 		Description: "The printer's job history, newest first: what printed, when, for how long, and how it ended. " +
-			"Through Prusa Connect Local the first page also has the print on the bed (current) and pages go by cursor.",
+			"Prusa Connect Local includes the active print as current on the first page and pages by cursor.",
 		Annotations: readOnly("Print history"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listJobsInput) (*mcp.CallToolResult, any, error) {
-		t, err := s.familyTarget(ctx, in.printerRef)
+		ref := in.printerRef
+		if strings.TrimSpace(ref.Via) == "" && in.Cursor != "" {
+			// Cursors only exist on Prusa Connect Local; don't fall back to
+			// Connect when no route was asked for.
+			ref.Via = "local"
+		}
+		t, err := s.familyTarget(ctx, ref)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -52,11 +59,15 @@ func (s *Server) addJobTools() {
 			}
 			out := map[string]any{"history": hist}
 			if in.Cursor == "" {
-				var now json.RawMessage
+				var now struct {
+					Current *json.RawMessage `json:"current"`
+				}
 				if err := t.local.client.Get(ctx, devicePath(t.local.device.ID, "jobs"), nil, &now); err != nil {
 					return nil, nil, err
 				}
-				out["current"] = now
+				if now.Current != nil {
+					out["current"] = now.Current
+				}
 			}
 			return jsonResult(withVia(t, out))
 		}
@@ -72,7 +83,15 @@ func (s *Server) addJobTools() {
 		if err := s.connect.Get(ctx, printerPath(p.UUID, "jobs"), q, &out); err != nil {
 			return nil, nil, err
 		}
-		return jsonResult(withNextOffset(out))
+		res := withNextOffset(out)
+		if t.note != "" {
+			var body map[string]json.RawMessage
+			if json.Unmarshal(res, &body) == nil && body != nil {
+				body["note"], _ = json.Marshal(t.note)
+				return jsonResult(body)
+			}
+		}
+		return jsonResult(res)
 	})
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -81,7 +100,13 @@ func (s *Server) addJobTools() {
 			"(cancelable.objects; cancel one with send_command CANCEL_OBJECT and kwargs {\"object_id\": id}).",
 		Annotations: readOnly("Get job"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in jobInput) (*mcp.CallToolResult, any, error) {
-		t, err := s.familyTarget(ctx, in.printerRef)
+		ref := in.printerRef
+		if strings.TrimSpace(ref.Via) == "" && strings.TrimSpace(in.ID) != "" && in.JobID == 0 {
+			// Text job IDs only exist on Prusa Connect Local; don't fall back
+			// to Connect when no route was asked for.
+			ref.Via = "local"
+		}
+		t, err := s.familyTarget(ctx, ref)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -93,6 +118,18 @@ func (s *Server) addJobTools() {
 			var out json.RawMessage
 			if err := t.local.client.Get(ctx, "/api/v1/jobs/"+local.PathEscape(id), nil, &out); err != nil {
 				return nil, nil, err
+			}
+			var meta struct {
+				DeviceID string `json:"device_id"`
+			}
+			if err := json.Unmarshal(out, &meta); err != nil {
+				return nil, nil, err
+			}
+			if strings.TrimSpace(meta.DeviceID) == "" {
+				return nil, nil, missingLocal("GET", "/api/v1/jobs/{id}", "device_id")
+			}
+			if meta.DeviceID != t.local.device.ID {
+				return nil, nil, fmt.Errorf("job %q belongs to device %q, not %q (%s)", id, meta.DeviceID, t.name, t.local.device.ID)
 			}
 			return jsonResult(withVia(t, map[string]any{"job": out,
 				"note": "objects lists what is on the plate; cancel one with send_command CANCEL_OBJECT and kwargs {\"id\": its id}"}))
