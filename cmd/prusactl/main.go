@@ -124,6 +124,9 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	}
 	cc := connect.New(session, "prusactl/"+buildVersion())
+	if name == "api" {
+		return apiCommand(ctx, cc, link.Open, rest)
+	}
 	lc, lcErr := link.Open()
 	switch name {
 	case "login":
@@ -151,8 +154,6 @@ func run(ctx context.Context, args []string) error {
 		return noArguments(cmd, rest, func() error {
 			return server.New(session, cc, lc, lcErr, buildVersion()).Run(ctx)
 		})
-	case "api":
-		return apiCommand(ctx, cc, lc, lcErr, rest)
 	}
 
 	// The printer commands go through the MCP tools, so the CLI and an agent
@@ -581,7 +582,7 @@ func orText(a, b any) any {
 	return b
 }
 
-func apiCommand(ctx context.Context, cc *connect.Client, lc *link.Client, lcErr error, args []string) error {
+func apiCommand(ctx context.Context, cc *connect.Client, openLink func() (*link.Client, error), args []string) error {
 	// Responses can carry the printer's API keys and camera tokens. Mask them
 	// unless asked, so output pasted into a chat or read by an agent doesn't
 	// leak them.
@@ -610,11 +611,13 @@ func apiCommand(ctx context.Context, cc *connect.Client, lc *link.Client, lcErr 
 		return err
 	}
 	// Only relative API paths: credentials must never be sent elsewhere.
-	apiPath := strings.HasPrefix(u.Path, "/api/")
+	escapedPath := u.EscapedPath()
+	apiPath := strings.HasPrefix(u.Path, "/api/") && strings.HasPrefix(escapedPath, "/api/")
+	appPath := strings.HasPrefix(u.Path, "/app/") && strings.HasPrefix(escapedPath, "/app/")
 	if u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" ||
 		strings.HasPrefix(rawPath, "//") || strings.Contains(u.Path, "\\") ||
 		slices.Contains(strings.Split(u.Path, "/"), "..") ||
-		(!apiPath && !strings.HasPrefix(u.Path, "/app/")) {
+		(!apiPath && !appPath) {
 		return errors.New("api: PATH must start with /api/ (printer) or /app/ (Prusa Connect)")
 	}
 	via := strings.ToLower(strings.TrimSpace(opts.str("via")))
@@ -640,12 +643,13 @@ func apiCommand(ctx context.Context, cc *connect.Client, lc *link.Client, lcErr 
 			return lerr
 		}
 		lcl.UserAgent = "prusactl/" + buildVersion()
-		req := local.Request{Method: method, Path: u.Path, Query: u.Query()}
+		req := local.Request{Method: method, Path: escapedPath, Query: u.Query(), Manual: true}
 		if body != nil {
 			req.JSON = json.RawMessage(body)
 		}
 		resp, err = lcl.Do(ctx, req)
 	case apiPath:
+		lc, lcErr := openLink()
 		if lc == nil {
 			return lcErr
 		}

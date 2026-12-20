@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -32,7 +33,7 @@ func (s *Server) addAPITool() {
 		Name: "api_request",
 		Description: "Call any printer API endpoint directly, for anything the other tools don't cover. Paths " +
 			"starting with /api/ go to the printer itself over the local network (PrusaLink, e.g. /api/v1/status), or " +
-			"with via=local to the paired Prusa Connect Local server (its OpenAPI document is at /openapi.json there); " +
+			"with via=local to the paired Prusa Connect Local server; " +
 			"paths starting with /app/ go to Prusa Connect as the signed-in user (e.g. PATCH /app/printers/{uuid} for " +
 			"settings, /app/stats/printers/{uuid}/..., /app/teams/{team_id}/files). Credentials in responses are " +
 			"redacted. This is a raw escape hatch for what the other tools don't cover, not a shortcut around them: no " +
@@ -50,13 +51,19 @@ func (s *Server) addAPITool() {
 		default:
 			return nil, nil, fmt.Errorf("unsupported method %q", in.Method)
 		}
-		u, err := url.Parse(strings.TrimSpace(in.Path))
+		rawPath := strings.TrimSpace(in.Path)
+		u, err := url.Parse(rawPath)
 		if err != nil {
 			return nil, nil, err
 		}
 		// Only relative API paths: credentials must never be sent elsewhere.
-		direct := strings.HasPrefix(u.Path, "/api/")
-		if u.Scheme != "" || u.Host != "" || strings.Contains(u.Path, "..") || (!direct && !strings.HasPrefix(u.Path, "/app/")) {
+		escapedPath := u.EscapedPath()
+		direct := strings.HasPrefix(u.Path, "/api/") && strings.HasPrefix(escapedPath, "/api/")
+		app := strings.HasPrefix(u.Path, "/app/") && strings.HasPrefix(escapedPath, "/app/")
+		if u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" ||
+			strings.HasPrefix(rawPath, "//") || strings.Contains(u.Path, "\\") ||
+			slices.Contains(strings.Split(u.Path, "/"), "..") ||
+			(!direct && !app) {
 			return nil, nil, fmt.Errorf("path must start with /api/ (printer) or /app/ (Prusa Connect), got %q", in.Path)
 		}
 		route := "connect"
@@ -83,7 +90,7 @@ func (s *Server) addAPITool() {
 			if lerr != nil {
 				return nil, nil, lerr
 			}
-			req := local.Request{Method: method, Path: u.Path, Query: q, JSON: in.Body}
+			req := local.Request{Method: method, Path: escapedPath, Query: q, JSON: in.Body, Manual: true}
 			resp, err = lc.Do(ctx, req)
 		} else if direct {
 			if s.direct() == nil {

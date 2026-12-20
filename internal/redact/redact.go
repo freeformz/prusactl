@@ -13,11 +13,11 @@ import (
 const Mask = "[redacted]"
 
 // key matches the names of fields that hold credentials.
-var key = regexp.MustCompile(`(?i)api_?key|token|password|secret`)
+var key = regexp.MustCompile(`(?i)api_?key|token|password|secret|device_?code`)
 
 // pair finds `"name": value` in text that isn't valid JSON, such as a
 // truncated response: group 1 is the name and colon, group 2 the value.
-var pair = regexp.MustCompile(`(?i)("[^"]*(?:api_?key|token|password|secret)[^"]*"\s*:\s*)("(?:[^"\\]|\\.)*"?|[^,}\]\s]+)`)
+var pair = regexp.MustCompile(`(?i)("[^"]*(?:api_?key|token|password|secret|device_?code)[^"]*"\s*:\s*)("(?:[^"\\]|\\.)*"?|[^,}\]\s]+)`)
 
 // rtspUser finds the user:password in a camera address such as
 // rtsp://user:password@192.168.1.5/live. The password may hold an @, so the

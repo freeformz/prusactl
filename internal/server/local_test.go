@@ -85,6 +85,11 @@ func (f *fakeLocal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/jpeg")
 		w.Header().Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
 		_, _ = w.Write([]byte("\xff\xd8\xff\xe0fake-jpeg"))
+	case r.URL.EscapedPath() == "/api/v1/files/a%23b%3Fc%25d%2Fe", r.URL.EscapedPath() == "/api/v1/files/usb/part..1.bgcode":
+		fmt.Fprintf(w, `{"path":%q,"query":%q}`, r.URL.EscapedPath(), r.URL.RawQuery)
+	case r.URL.Path == "/api/v1/no-such-route":
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"code":"core.validation/ROUTE_NOT_FOUND","title":"Not Found","trace_id":"t2"}`)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"code":"core.printer/NOT_FOUND","title":"t"}`)
@@ -268,5 +273,65 @@ func TestLocalStatusNeverShowsTheToken(t *testing.T) {
 	text, isErr = call(t, cs, "api_request", map[string]any{"path": "/api/v1/principal", "via": "local"})
 	if isErr || !strings.Contains(text, `"via":"local"`) || !strings.Contains(text, "user:admin") {
 		t.Fatalf("api_request via=local: %s", text)
+	}
+	text, isErr = call(t, cs, "api_request", map[string]any{"path": "/api/v1/no-such-route", "via": "local"})
+	if !isErr || !strings.Contains(text, "core.validation/ROUTE_NOT_FOUND") || !strings.Contains(text, "t2") || strings.Contains(text, "changed its API") {
+		t.Fatalf("api_request route-not-found: isErr=%v text=%s", isErr, text)
+	}
+}
+
+func TestAPIRequestLocalValidationAndToolProse(t *testing.T) {
+	fl := &fakeLocal{state: "IDLE"}
+	cs := localTools(t, fl, nil)
+
+	tools, err := cs.ListTools(t.Context(), &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var desc string
+	for _, tool := range tools.Tools {
+		if tool.Name == "api_request" {
+			desc = tool.Description
+		}
+	}
+	if desc == "" || strings.Contains(desc, "/openapi.json") {
+		t.Fatalf("api_request description = %q, must not point to /openapi.json", desc)
+	}
+
+	text, isErr := call(t, cs, "api_request", map[string]any{"path": "/api/v1/files/usb/part..1.bgcode", "via": "local"})
+	if isErr || !strings.Contains(text, `"path":"/api/v1/files/usb/part..1.bgcode"`) {
+		t.Fatalf("part..1 via local: isErr=%v text=%s", isErr, text)
+	}
+	text, isErr = call(t, cs, "api_request", map[string]any{"path": "/api/v1/files/a%23b%3Fc%25d%2Fe?limit=5&tag=a&tag=b", "via": "local"})
+	if isErr || !strings.Contains(text, `"path":"/api/v1/files/a%23b%3Fc%25d%2Fe"`) || !strings.Contains(text, "limit=5") || !strings.Contains(text, "tag=a") || !strings.Contains(text, "tag=b") {
+		t.Fatalf("escaped via local: isErr=%v text=%s", isErr, text)
+	}
+
+	before := len(fl.calls)
+	for _, p := range []string{
+		"http://evil.invalid/api/v1/devices",
+		"//evil.invalid/api/v1/devices",
+		"//user@/api/v1/devices",
+		"/%61pi/v1/devices",
+		"/api%2fv1/devices",
+		"/api%2Fv1/devices",
+		"/%61pp/printers",
+		"/app%2fprinters",
+		"/api/v1/../devices",
+		"/api/v1/%2e%2e/devices",
+		"/api/v1/a%2f..%2fb",
+		`/api/v1/..\devices`,
+		"/api/v1/..%5cdevices",
+		"/api/v1/a%5cb",
+		"/openapi.json",
+		"/app/printers",
+	} {
+		text, isErr := call(t, cs, "api_request", map[string]any{"path": p, "via": "local"})
+		if !isErr || !strings.Contains(text, "must start with /api/") {
+			t.Errorf("api_request via=local %q: isErr=%v text=%s", p, isErr, text)
+		}
+	}
+	if len(fl.calls) != before {
+		t.Fatalf("rejected paths reached local server: %v", fl.calls[before:])
 	}
 }
