@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -59,12 +60,9 @@ func localCommand(ctx context.Context, o options, pos []string) error {
 	if err != nil {
 		return fmt.Errorf("asking %s for a token: %w", origin, err)
 	}
-	link := p.VerificationURIComplete
-	if link == "" {
-		link = p.VerificationURI
-	}
-	if strings.HasPrefix(link, "/") {
-		link = origin + link
+	link, err := verificationLink(origin, p)
+	if err != nil {
+		return err
 	}
 	// The link goes to stdout on a line of its own, so a script or an agent
 	// can pick it out; everything around it goes to stderr.
@@ -81,7 +79,11 @@ func localCommand(ctx context.Context, o options, pos []string) error {
 	}
 	cfg.Subject, cfg.Scopes, cfg.ExpiresAt = cred.Subject, cred.Scopes, cred.ExpiresAt
 	if err := cfg.SaveToken(cred.Token); err != nil {
-		return fmt.Errorf("saving the token: %w", err)
+		label := strings.TrimSpace(cred.Name)
+		if label == "" {
+			label = name
+		}
+		return saveTokenErr(origin, label, err)
 	}
 	prev, prevErr := local.Saved()
 	if err := local.Save(cfg); err != nil {
@@ -98,4 +100,69 @@ func localCommand(ctx context.Context, o options, pos []string) error {
 	}
 	fmt.Println(".")
 	return nil
+}
+
+// verificationLink resolves the server's pairing URL against the trusted origin.
+// Relative paths and matching-host URLs (including http behind an HTTPS proxy)
+// keep their path and query on origin; other hosts and schemes are rejected.
+func verificationLink(origin string, p *local.Pairing) (string, error) {
+	base, err := url.Parse(origin)
+	if err != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") {
+		return "", fmt.Errorf("invalid server origin: %q", origin)
+	}
+	raw := strings.TrimSpace(p.VerificationURIComplete)
+	if raw == "" {
+		raw = strings.TrimSpace(p.VerificationURI)
+	}
+	if raw == "" {
+		return "", fmt.Errorf("%s answered the pairing request without a verification link", local.Service)
+	}
+	if strings.Contains(raw, "\\") {
+		return "", fmt.Errorf("%s returned an invalid verification link", local.Service)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || u.User != nil {
+		return "", fmt.Errorf("%s returned an invalid verification link", local.Service)
+	}
+	if u.Scheme == "" && u.Host == "" {
+		if strings.HasPrefix(u.Path, "//") {
+			return "", fmt.Errorf("%s returned an invalid verification link", local.Service)
+		}
+		return base.ResolveReference(u).String(), nil
+	}
+	if u.Scheme == "" {
+		return "", fmt.Errorf("%s returned a verification link without a scheme", local.Service)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("%s returned a verification link with unsupported scheme %q", local.Service, u.Scheme)
+	}
+	if !strings.EqualFold(u.Hostname(), base.Hostname()) {
+		return "", fmt.Errorf("%s returned a verification link for unexpected host %q (expected %q)",
+			local.Service, u.Host, base.Host)
+	}
+	if u.Scheme == "https" && base.Scheme == "http" {
+		// Keep HTTPS rather than downgrading, but don't switch to another port.
+		if u.Port() != base.Port() {
+			return "", fmt.Errorf("%s returned a verification link for unexpected host %q (expected %q)",
+				local.Service, u.Host, base.Host)
+		}
+	} else {
+		u.Scheme = base.Scheme
+	}
+	u.Host = base.Host
+	return u.String(), nil
+}
+
+// saveTokenErr explains how to recover after saving an approved token fails.
+func saveTokenErr(origin, name string, err error) error {
+	label := "the credential"
+	if name = strings.TrimSpace(name); name != "" {
+		label = fmt.Sprintf("the %q credential", name)
+	}
+	remedy := "Fix keychain access or explicitly opt in to PRUSACTL_KEYRING=file (plaintext secrets.json, mode 0600)"
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("PRUSACTL_KEYRING")), "file") {
+		remedy = "Fix the file error"
+	}
+	return fmt.Errorf("saving the token: %w; pairing was approved. Revoke %s under api credentials at %s. %s and pair again",
+		err, label, origin, remedy)
 }
