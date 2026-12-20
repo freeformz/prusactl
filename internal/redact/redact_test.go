@@ -83,3 +83,26 @@ func TestTextMasksCameraPassword(t *testing.T) {
 		t.Errorf("an address without a password changed: %q", got)
 	}
 }
+
+func TestDeviceCodeRedaction(t *testing.T) {
+	in := `{"device_code":"dev-secret","user_code":"ABCD-EFGH","empty_device_code":""}`
+	out, changed := JSON([]byte(in))
+	if !changed {
+		t.Fatal("reported nothing masked")
+	}
+	if strings.Contains(string(out), "dev-secret") || !strings.Contains(string(out), `"device_code":"[redacted]"`) {
+		t.Fatalf("device_code not masked: %s", out)
+	}
+	if !strings.Contains(string(out), `"user_code":"ABCD-EFGH"`) || !strings.Contains(string(out), `"empty_device_code":""`) {
+		t.Fatalf("non-secret fields changed: %s", out)
+	}
+	for _, s := range []string{
+		`{"user_code":"ABCD-EFGH","device_code":"dev-secret`,
+		`error: {"user_code":"ABCD-EFGH","device_code":"dev-secret"}`,
+	} {
+		got := Text(s)
+		if strings.Contains(got, "dev-secret") || !strings.Contains(got, `"device_code":"[redacted]"`) || !strings.Contains(got, `"user_code":"ABCD-EFGH"`) {
+			t.Errorf("Text(%q) = %q", s, got)
+		}
+	}
+}

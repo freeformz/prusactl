@@ -15,6 +15,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,10 +67,11 @@ func (c *Client) Same(o *Client) bool {
 
 // Problem is the RFC 9457 problem document every failure carries.
 type Problem struct {
-	Code    string `json:"code"`
-	Title   string `json:"title"`
-	Detail  string `json:"detail"`
-	TraceID string `json:"trace_id"`
+	Code    string          `json:"code"`
+	Title   string          `json:"title"`
+	Detail  string          `json:"detail"`
+	TraceID string          `json:"trace_id"`
+	Params  json.RawMessage `json:"params,omitempty"`
 }
 
 // APIError is a non-2xx response.
@@ -77,6 +80,7 @@ type APIError struct {
 	Status       int
 	Problem      Problem
 	Body         string // when the body wasn't a problem document
+	manual       bool
 }
 
 func (e *APIError) Error() string {
@@ -86,6 +90,11 @@ func (e *APIError) Error() string {
 		msg += ": " + e.Problem.Code
 		if t := firstOf(e.Problem.Detail, e.Problem.Title); t != "" {
 			msg += " (" + redact.Text(t) + ")"
+		}
+		if e.manual {
+			if f := validationFields(e.Problem); f != "" {
+				msg += " fields=" + f
+			}
 		}
 		if e.Problem.TraceID != "" {
 			msg += " [trace " + e.Problem.TraceID + "]"
@@ -101,6 +110,32 @@ func (e *APIError) Error() string {
 		msg += "; the saved token was not accepted (revoked or expired?): " + hint.Local()
 	}
 	return msg
+}
+
+var safeFieldName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\[\]-]{0,63}$`)
+
+func validationFields(p Problem) string {
+	if !strings.HasPrefix(p.Code, "core.validation/") || p.Code == "core.validation/ROUTE_NOT_FOUND" || len(p.Params) == 0 {
+		return ""
+	}
+	var params struct {
+		Field  string   `json:"field"`
+		Fields []string `json:"fields"`
+	}
+	if json.Unmarshal(p.Params, &params) != nil {
+		return ""
+	}
+	var names []string
+	add := func(s string) {
+		if safeFieldName.MatchString(s) && !slices.Contains(names, s) {
+			names = append(names, s)
+		}
+	}
+	add(params.Field)
+	for _, f := range params.Fields {
+		add(f)
+	}
+	return strings.Join(names, ", ")
 }
 
 func firstOf(s ...string) string {
@@ -131,6 +166,7 @@ type Request struct {
 	Query  url.Values
 	JSON   any // marshalled as the body
 	Header http.Header
+	Manual bool // caller-supplied path: return ROUTE_NOT_FOUND as *APIError, not *compat.Error
 }
 
 // Do performs req and returns the response with its body unread; the caller
@@ -180,12 +216,12 @@ func (c *Client) Do(ctx context.Context, req Request) (*http.Response, error) {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		apiErr := &APIError{Method: req.Method, Path: req.Path, Status: resp.StatusCode}
+		apiErr := &APIError{Method: req.Method, Path: req.Path, Status: resp.StatusCode, manual: req.Manual}
 		if json.Unmarshal(b, &apiErr.Problem) != nil || apiErr.Problem.Code == "" {
 			apiErr.Problem = Problem{}
 			apiErr.Body = string(b)
 		}
-		if apiErr.Problem.Code == "core.validation/ROUTE_NOT_FOUND" {
+		if apiErr.Problem.Code == "core.validation/ROUTE_NOT_FOUND" && !req.Manual {
 			return nil, &compat.Error{Service: Service, Detail: fmt.Sprintf("%s %s is no longer an endpoint", req.Method, req.Path), Err: apiErr}
 		}
 		return nil, apiErr

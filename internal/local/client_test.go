@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/trevin-lee/prusactl/internal/compat"
 )
 
 const testToken = "pcl_test_token_value"
@@ -197,6 +199,83 @@ func TestNormalizeURL(t *testing.T) {
 	for _, bad := range []string{"", "ftp://x", "http://user:pass@prusa-connect.local"} {
 		if _, err := NormalizeURL(bad); err == nil {
 			t.Errorf("NormalizeURL(%q) should fail", bad)
+		}
+	}
+}
+
+func TestManualRouteNotFound(t *testing.T) {
+	c := newFake(t, &fakeServer{})
+	_, err := c.Do(context.Background(), Request{Method: http.MethodGet, Path: "/api/v1/missing"})
+	if !compat.Is(err) || !IsCode(err, "core.validation/ROUTE_NOT_FOUND") {
+		t.Fatalf("built-in route err = %v, want compat wrapping ROUTE_NOT_FOUND", err)
+	}
+	_, err = c.Do(context.Background(), Request{Method: http.MethodGet, Path: "/api/v1/missing", Manual: true})
+	if compat.Is(err) || !IsStatus(err, http.StatusNotFound) || !IsCode(err, "core.validation/ROUTE_NOT_FOUND") {
+		t.Fatalf("manual route err = %v, want raw APIError", err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "core.validation/ROUTE_NOT_FOUND") || !strings.Contains(msg, "abc123") || strings.Contains(msg, "changed its API") {
+		t.Fatalf("manual route msg = %q", msg)
+	}
+}
+
+func TestManualValidationFields(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusBadRequest)
+		switch r.URL.Path {
+		case "/api/v1/invalid":
+			fmt.Fprint(w, `{"code":"core.validation/INVALID_ARGUMENT","title":"Validation failed","params":{"field":"axis","api_key":"k-secret","device_code":"d-secret","url":"rtsp://u:pw@192.168.1.5/live","note":"do-not-dump"},"errors":[{"field":"ignored","message":"do-not-dump"}],"trace_id":"tr-val"}`)
+		case "/api/v1/fields":
+			fmt.Fprintf(w, `{"code":"core.validation/INVALID_ARGUMENT","title":"Validation failed","params":{"fields":["axis","rtsp://u:pw@192.168.1.5/live","items[0].name","bad value",%q,"axis"]},"trace_id":"tr-list"}`, strings.Repeat("a", 65))
+		case "/api/v1/empty":
+			fmt.Fprint(w, `{"code":"core.validation/INVALID_ARGUMENT","title":"Bad","params":{},"trace_id":"tr-empty"}`)
+		case "/api/v1/unsafe":
+			fmt.Fprint(w, `{"code":"core.validation/INVALID_ARGUMENT","title":"Bad","params":{"field":"secret value","extra":"raw-data"},"trace_id":"tr-unsafe"}`)
+		case "/api/v1/auth":
+			fmt.Fprint(w, `{"code":"core.auth/TOKEN_INVALID","title":"Denied","params":{"field":"axis"},"trace_id":"tr-auth"}`)
+		case "/api/v1/route":
+			fmt.Fprint(w, `{"code":"core.validation/ROUTE_NOT_FOUND","title":"Not Found","params":{"field":"axis"},"trace_id":"tr-route"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := New(Config{URL: srv.URL}, testToken)
+
+	// Automatic calls must not change error formatting.
+	_, err := c.Do(context.Background(), Request{Method: http.MethodPost, Path: "/api/v1/invalid"})
+	if msg := err.Error(); strings.Contains(msg, "fields=") || strings.Contains(msg, "axis") || !strings.Contains(msg, "[trace tr-val]") {
+		t.Fatalf("automatic error changed: %s", msg)
+	}
+
+	_, err = c.Do(context.Background(), Request{Method: http.MethodPost, Path: "/api/v1/invalid", Manual: true})
+	if !IsStatus(err, http.StatusBadRequest) || !IsCode(err, "core.validation/INVALID_ARGUMENT") {
+		t.Fatalf("invalid err = %v", err)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "fields=axis [trace tr-val]") {
+		t.Errorf("msg = %q, want safe field name only", msg)
+	}
+	for _, forbid := range []string{"params=", "errors=", "api_key", "k-secret", "device_code", "d-secret", "pw@", "do-not-dump", "ignored"} {
+		if strings.Contains(msg, forbid) {
+			t.Errorf("msg leaked %q: %s", forbid, msg)
+		}
+	}
+
+	_, err = c.Do(context.Background(), Request{Method: http.MethodPost, Path: "/api/v1/fields", Manual: true})
+	if msg := err.Error(); !strings.Contains(msg, "fields=axis, items[0].name [trace tr-list]") {
+		t.Fatalf("fields list msg = %q", msg)
+	}
+
+	for _, tc := range []struct {
+		path, trace string
+	}{
+		{"/api/v1/empty", "[trace tr-empty]"},
+		{"/api/v1/unsafe", "[trace tr-unsafe]"},
+		{"/api/v1/auth", "[trace tr-auth]"},
+		{"/api/v1/route", "[trace tr-route]"},
+	} {
+		_, err = c.Do(context.Background(), Request{Method: http.MethodPost, Path: tc.path, Manual: true})
+		if msg := err.Error(); strings.Contains(msg, "fields=") || strings.Contains(msg, "secret value") || strings.Contains(msg, "raw-data") || !strings.Contains(msg, tc.trace) {
+			t.Errorf("%s msg = %q", tc.path, msg)
 		}
 	}
 }
