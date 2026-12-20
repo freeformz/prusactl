@@ -729,7 +729,7 @@ func jobsList(response map[string]any) ([]map[string]any, string) {
 		}
 		return append(list, rows(history, "items")...), ""
 	}
-	next := ""
+	var next string
 	if n := field(response, "next_offset"); n != "" {
 		next = "--offset " + n
 	}
