@@ -699,89 +699,89 @@ func jobsListArgs(o options) (map[string]any, error) {
 	return args, nil
 }
 
-func jobName(j map[string]any) string {
-	for _, s := range []string{field(j, "file", "display_name"), field(j, "file", "name"), field(j, "display_name"), field(j, "path")} {
-		if s != "" {
-			return s
+func jobName(job map[string]any) string {
+	for _, name := range []string{field(job, "file", "display_name"), field(job, "file", "name"), field(job, "display_name"), field(job, "path")} {
+		if name != "" {
+			return name
 		}
 	}
 	return ""
 }
 
-func jobTime(j map[string]any, a, b string) string {
-	if v := field(j, a); v != "" {
-		return stamp(v)
+func jobTime(job map[string]any, primaryKey, fallbackKey string) string {
+	if value := field(job, primaryKey); value != "" {
+		return stamp(value)
 	}
-	return stamp(field(j, b))
+	return stamp(field(job, fallbackKey))
 }
 
 // jobsList reads rows from Connect's jobs list or Connect Local's flattened
 // current job and history.items page, plus the next-page flag hint when present.
-func jobsList(m map[string]any) ([]map[string]any, string) {
-	if field(m, "via") == "local" {
+func jobsList(response map[string]any) ([]map[string]any, string) {
+	if field(response, "via") == "local" {
 		var list []map[string]any
-		if cur, ok := m["current"].(map[string]any); ok && len(cur) > 0 {
-			list = append(list, cur)
+		if current, ok := response["current"].(map[string]any); ok && len(current) > 0 {
+			list = append(list, current)
 		}
-		hist, _ := m["history"].(map[string]any)
-		if cursor := field(hist, "cursor"); cursor != "" {
-			return append(list, rows(hist, "items")...), "--cursor=" + cursor
+		history, _ := response["history"].(map[string]any)
+		if cursor := field(history, "cursor"); cursor != "" {
+			return append(list, rows(history, "items")...), "--cursor=" + cursor
 		}
-		return append(list, rows(hist, "items")...), ""
+		return append(list, rows(history, "items")...), ""
 	}
 	next := ""
-	if n := field(m, "next_offset"); n != "" {
+	if n := field(response, "next_offset"); n != "" {
 		next = "--offset " + n
 	}
-	return rows(m, "jobs"), next
+	return rows(response, "jobs"), next
 }
 
-func renderJobs(w io.Writer, m map[string]any) {
-	list, next := jobsList(m)
+func renderJobs(w io.Writer, response map[string]any) {
+	list, next := jobsList(response)
 	if len(list) == 0 {
 		fmt.Fprintln(w, "No jobs.")
 	} else {
 		idWidth := 8
-		for _, j := range list {
-			idWidth = max(idWidth, len(field(j, "id")))
+		for _, job := range list {
+			idWidth = max(idWidth, len(field(job, "id")))
 		}
 		fmt.Fprintf(w, "%-*s %-12s %-20s %s\n", idWidth, "ID", "STATE", "STARTED", "FILE")
-		for _, j := range list {
-			name := jobName(j)
+		for _, job := range list {
+			name := jobName(job)
 			if name == "" {
 				name = "-" // Connect kept no file for this one
 			}
-			fmt.Fprintf(w, "%-*s %-12s %-20s %s\n", idWidth, field(j, "id"), field(j, "state"), jobTime(j, "start", "started"), name)
+			fmt.Fprintf(w, "%-*s %-12s %-20s %s\n", idWidth, field(job, "id"), field(job, "state"), jobTime(job, "start", "started"), name)
 		}
 	}
 	if next != "" {
 		fmt.Fprintf(w, "\nnext page: %s\n", next)
 	}
-	if note := field(m, "note"); note != "" {
+	if note := field(response, "note"); note != "" {
 		fmt.Fprintf(w, "\n%s\n", note)
 	}
 }
 
-func renderJob(w io.Writer, m map[string]any) {
-	j := m
-	if field(m, "via") == "local" {
-		if nested, ok := m["job"].(map[string]any); ok {
-			j = nested
+func renderJob(w io.Writer, response map[string]any) {
+	job := response
+	if field(response, "via") == "local" {
+		if localJob, ok := response["job"].(map[string]any); ok {
+			job = localJob
 		}
 	}
-	name := jobName(j)
+	name := jobName(job)
 	if name == "" {
 		name = "-"
 	}
 	fmt.Fprintf(w, "%s\n", name)
-	fmt.Fprintf(w, "  job %s, %s\n", field(j, "id"), field(j, "state"))
-	if st := jobTime(j, "start", "started"); st != "" {
+	fmt.Fprintf(w, "  job %s, %s\n", field(job, "id"), field(job, "state"))
+	if st := jobTime(job, "start", "started"); st != "" {
 		fmt.Fprintf(w, "  started %s\n", st)
 	}
-	if en := jobTime(j, "end", "ended"); en != "" {
+	if en := jobTime(job, "end", "ended"); en != "" {
 		fmt.Fprintf(w, "  ended   %s\n", en)
 	}
-	if h := field(j, "print_height"); h != "" {
+	if h := field(job, "print_height"); h != "" {
 		fmt.Fprintf(w, "  printed %s mm tall\n", h)
 	}
 }
